@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from phishing_domain_detection import extract_domains, observations
+from phishing_domain_detection import cli, extract_domains, observations
 from phishing_domain_detection.cli import PipelineError
 
 RECORDS = [
@@ -174,3 +174,44 @@ def test_load_records_from_bytes_does_not_reserialize_the_dump(tmp_path):
     assert extract_domains.load_records_from_bytes(raw, path) == [
         {"id": 1, "name_value": "example.com"}
     ]
+
+
+def test_load_records_turns_too_deep_json_into_a_pipeline_error(tmp_path):
+    path = tmp_path / "crtsh_raw.json"
+    path.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+    with pytest.raises(PipelineError, match="invalid JSON"):
+        extract_domains.load_records(path)
+
+
+def test_load_records_rejects_an_oversized_dump(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "MAX_INPUT_BYTES", 16)
+    path = tmp_path / "crtsh_raw.json"
+    path.write_text(json.dumps(RECORDS), encoding="utf-8")
+    with pytest.raises(PipelineError, match="16-byte input limit"):
+        extract_domains.load_records(path)
+
+
+def test_load_records_accepts_a_dump_exactly_at_the_limit(tmp_path, monkeypatch):
+    payload = json.dumps(RECORDS).encode("utf-8")
+    monkeypatch.setattr(cli, "MAX_INPUT_BYTES", len(payload))
+    path = tmp_path / "crtsh_raw.json"
+    path.write_bytes(payload)
+    assert extract_domains.load_records(path) == RECORDS
+
+
+def test_read_observation_tables_rejects_an_oversized_dump(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "MAX_INPUT_BYTES", 16)
+    path = tmp_path / "crtsh_raw.json"
+    path.write_bytes(json.dumps(RECORDS).encode("utf-8"))
+    with pytest.raises(PipelineError, match="16-byte input limit"):
+        extract_domains.read_observation_tables(path)
+
+
+def test_main_writes_nothing_when_the_dump_is_oversized(tmp_path, monkeypatch):
+    """Fail before any evidence file is created, not with a partial output set."""
+    monkeypatch.setattr(cli, "MAX_INPUT_BYTES", 16)
+    (tmp_path / "crtsh_raw.json").write_text(json.dumps(RECORDS), encoding="utf-8")
+    assert extract_domains.main(["--data-dir", str(tmp_path)]) == 1
+    for name in ("domains_raw.txt", "certificates.csv", "observations.csv"):
+        assert not (tmp_path / name).exists()
+    assert not (tmp_path / "certificates.csv.lock").exists()

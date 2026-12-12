@@ -1,4 +1,4 @@
-"""Flag new registrations that closely match an identified base domain."""
+"""Flag candidate domains that closely match an identified base domain."""
 
 from __future__ import annotations
 
@@ -13,15 +13,17 @@ from rapidfuzz.distance import Indel
 from .base_domain import load_base_domains
 from .cli import (
     add_common_args,
+    atomic_text_writer,
     config_logging,
     raise_csv_field_limit,
+    read_text_limited,
     resolve_input,
     resolve_path,
     resolve_threshold,
     run_step,
     short_repr,
 )
-from .hostname import normalize, safe_cell
+from .hostname import normalize, registrable_domain, safe_cell
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +45,7 @@ MIN_SUBSTRING_BASE = 4
 
 
 def load_new_domains(path: Path) -> list[tuple[str, str]]:
-    """Read new registrations as ``(full_domain, name)`` pairs.
+    """Read candidate domains as ``(full_domain, name)`` pairs.
 
     ``name`` is the host with its TLD removed (``login.example.org`` ->
     ``login.example``), which is the token compared against base domains.
@@ -60,19 +62,18 @@ def load_new_domains(path: Path) -> list[tuple[str, str]]:
     """
     domains: list[tuple[str, str]] = []
     rejected: list[str] = []
-    with path.open("r", encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            if not line.strip():
-                continue
-            candidate = normalize(line)
-            if candidate is None:
-                rejected.append(line.strip())
-                continue
-            labels = candidate.split(".")
-            if len(labels) < 2:
-                rejected.append(line.strip())
-                continue
-            domains.append((candidate, ".".join(labels[:-1])))
+    for line in read_text_limited(path, field="candidate domain list").splitlines(keepends=True):
+        if not line.strip():
+            continue
+        candidate = normalize(line)
+        if candidate is None:
+            rejected.append(line.strip())
+            continue
+        labels = candidate.split(".")
+        if len(labels) < 2:
+            rejected.append(line.strip())
+            continue
+        domains.append((candidate, ".".join(labels[:-1])))
     if rejected:
         # Rendered with !r and truncated: these lines were rejected precisely
         # because they are not hostnames, so they may contain newlines, ANSI
@@ -136,8 +137,15 @@ def find_suspects(
     """
     best: dict[str, tuple[str, float, str]] = {}
     for full_domain, name in new_domains:
+        registrable = registrable_domain(full_domain)
         for base in base_domains:
             if base == name:
+                continue
+            # The same label under a different public suffix is not a
+            # typosquat: paypal.co.uk is PayPal, while the deceptive
+            # paypal.com.example.org has registrable domain example.org and is
+            # still compared normally.
+            if registrable is not None and registrable.split(".")[0] == base:
                 continue
             score = Indel.normalized_similarity(name, base)
             matches_edit = score >= threshold
@@ -175,7 +183,7 @@ def save_suspects(path: Path, suspects: list[Suspect]) -> None:
     The trailing ``method`` and ``threshold`` columns explain each row without
     changing the first three columns, so existing consumers keep working.
     """
-    with path.open("w", newline="", encoding="utf-8") as fh:
+    with atomic_text_writer(path) as fh:
         writer = csv.writer(fh)
         writer.writerow(CSV_FIELDS)
         for suspect in suspects:

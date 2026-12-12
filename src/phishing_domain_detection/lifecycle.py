@@ -18,6 +18,7 @@ from pathlib import Path
 from .cli import (
     PipelineError,
     add_common_args,
+    atomic_text_writer,
     config_logging,
     raise_csv_field_limit,
     require_fields,
@@ -52,6 +53,7 @@ LIFECYCLE_FIELDS = (
     "system_first_observed",
     "system_last_observed",
     "observation_count",
+    "collection_count",
 )
 
 
@@ -68,6 +70,7 @@ class Lifecycle:
     system_first_observed: str
     system_last_observed: str
     observation_count: int
+    collection_count: int
 
 
 def _aware(value: datetime) -> bool:
@@ -144,10 +147,10 @@ def build_lifecycle(
                 f"inconsistent registrable_domain for hostname {short_repr(hostname)}"
             )
         related = {
-            (row.collection_id, row.certificate_id): certificates_by_key[
-                (row.collection_id, row.certificate_id)
-            ]
-            for row in host_rows
+            (certificate.source, certificate.certificate_id): certificate
+            for certificate in (
+                certificates_by_key[(row.collection_id, row.certificate_id)] for row in host_rows
+            )
         }
         related_certificates = list(related.values())
         ct_first, ct_last = _timestamp_bounds(
@@ -173,6 +176,7 @@ def build_lifecycle(
                 system_first_observed=system_first,
                 system_last_observed=system_last,
                 observation_count=len(host_rows),
+                collection_count=len({row.collection_id for row in host_rows}),
             )
         )
     return rows
@@ -227,6 +231,16 @@ def validate_lifecycle(rows: list[Lifecycle], path: Path | None = None) -> None:
                 f"{where}observation_count is smaller than certificate_count for "
                 f"{short_repr(row.hostname_normalized)}"
             )
+        if row.collection_count < 1:
+            raise PipelineError(
+                f"{where}collection_count must be at least one for "
+                f"{short_repr(row.hostname_normalized)}"
+            )
+        if row.collection_count > row.observation_count:
+            raise PipelineError(
+                f"{where}collection_count is larger than observation_count for "
+                f"{short_repr(row.hostname_normalized)}"
+            )
         if path is not None:
             for field, value in (
                 ("hostname_normalized", row.hostname_normalized),
@@ -253,7 +267,7 @@ def validate_lifecycle(rows: list[Lifecycle], path: Path | None = None) -> None:
 def save_lifecycle(path: Path, rows: list[Lifecycle]) -> None:
     """Write the derived report sorted by hostname."""
     validate_lifecycle(rows, path)
-    with path.open("w", newline="", encoding="utf-8") as fh:
+    with atomic_text_writer(path) as fh:
         writer = csv.writer(fh)
         writer.writerow(LIFECYCLE_FIELDS)
         for row in sorted(rows, key=lambda item: item.hostname_normalized):
@@ -268,6 +282,7 @@ def save_lifecycle(path: Path, rows: list[Lifecycle]) -> None:
                     safe_cell(row.system_first_observed),
                     safe_cell(row.system_last_observed),
                     row.observation_count,
+                    row.collection_count,
                 ]
             )
 
@@ -293,6 +308,9 @@ def load_lifecycle(path: Path) -> list[Lifecycle]:
                     system_last_observed=row["system_last_observed"] or "",
                     observation_count=_parse_count(
                         row["observation_count"] or "", "observation_count", path
+                    ),
+                    collection_count=_parse_count(
+                        row["collection_count"] or "", "collection_count", path
                     ),
                 )
             )

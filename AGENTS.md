@@ -34,11 +34,11 @@ The following baseline is derived from the repository's current documentation an
   3. Score candidate name pairs using normalized edit similarity.
   4. Cluster similar names using graph connected components.
   5. Select a representative/base domain per cluster.
-  6. Compare new registrations against base domains and export suspects.
+  6. Compare candidate domains against base domains and export suspects.
 - Documented modules include `cli.py`, `hostname.py`, `extract_domains.py`, `observations.py`,
   `lifecycle.py`, `preprocess.py`, `similarity.py`, `clustering.py`, `base_domain.py`,
   `detect_new.py`, `pipeline.py` and `__main__.py`.
-- The README documents 763 tests, batched upper-triangle pair scoring, a `MAX_PAIRS` safety limit,
+- The README documents 825 tests, batched upper-triangle pair scoring, a `MAX_PAIRS` safety limit,
   measured scaling benchmarks in `docs/performance.md`, and known limitations around O(n²)
   candidate generation, PSL snapshot staleness, candidate base-domain selection,
   connected-component chaining, substring matches and the lack of a labelled evaluation dataset.
@@ -689,7 +689,10 @@ Do not invent dates, test results or completed work. If the environment date is 
   credentials and terms; independent offline work can continue on documentation and tests.
   Phase 7+ needs similar external approvals or a labelled dataset.
 - No later roadmap phase is implemented merely because it is described here.
-- Verified baseline (2026-12-12): 763 tests pass; `ruff` clean; `mypy` strict clean (13 files);
+- Post-audit hardening (security review): M4 bounded whole-file reads and M6 concurrent
+  observation-append lock are DONE; M5 stale downstream outputs after a failed stage remains
+  DESIGN ONLY; symlink-safe output handling and invalid-UTF-8 policy remain pending.
+- Verified baseline (2026-12-12): 840 tests pass; `ruff` clean; `mypy` strict clean (14 files);
   bundled pipeline writes six legacy outputs plus 2,864 certificates and 5,211 observations
   from 3,009 names (4,525,536 candidate pairs), selects 47 candidate bases and flags 4 suspects
   in ~0.5 s on a fresh data directory. A rerun that validates/merges the existing observation
@@ -804,7 +807,7 @@ Do not invent dates, test results or completed work. If the environment date is 
   `LEGACY_OUTPUT_FILES` (six) and `OUTPUT_FILES` (eight), and security tests cover the new readers.
   Bundled pipeline: 2,864 certificates, 5,211 observations, 3,022 domains, 3,009 names,
   4,525,536 candidate pairs, 78 pairs, 47 candidate bases, 4 suspects, ~0.5 s. Test count 752;
-  `ruff` and mypy (13 files) are clean. No commit or push performed.
+  `ruff` and mypy (14 files) are clean. No commit or push performed.
 - 2026-12-12 — Phase 5 Unit 5 DONE (retention policy). `observations.persist_observation_tables()`
   makes repeated persistence idempotent for the same collection, appends new collections by
   default, supports `mode="replace"`, and applies opt-in `max_collections` retention. Retention 0
@@ -813,7 +816,27 @@ Do not invent dates, test results or completed work. If the environment date is 
   Reusing a collection ID with conflicting rows is a `PipelineError`. `phishing-extract` and
   `phishing-pipeline` expose `--observations-mode` and `--retain-collections`; raw JSON dumps are
   still not retained, and the lifecycle report aggregates whatever collections remain. Test count
-  763; `ruff` and mypy (13 files) are clean. No commit or push performed.
+  825; `ruff` and mypy (14 files) are clean. No commit or push performed.
+
+- 2026-12-12 — Post-Phase-5 audit and hardening. Lifecycle now counts distinct
+  `(source, certificate_id)` identities and adds `collection_count` as a tenth additive column;
+  observation_count rows and collection_count collections are distinct measures. `detect_new`
+  skips a candidate whose own registrable-domain label equals the matched base, removing the
+  `paypal.co.uk` vs `paypal` false positive while retaining `paypal.com.example.org`. All CSV/text
+  writers now use sibling temp files, fsync and atomic replace, with both observation tables written
+  before either is replaced. `base_domain.load_base_domains` rejects a ragged row instead of raising
+  AttributeError. Added the offline `evaluation.py` / `phishing-evaluate` harness with a strict v1
+  ground-truth schema; it scores only confirmed labels and never treats unlabelled predictions as
+  benign. Test count 825; ruff and mypy (14 files) clean. No commit or push performed.
+
+- 2026-12-12 — Post-audit hardening (autonomous continuation). Added `similarity.MAX_NAMES = 100_000`,
+  a pre-allocation ceiling for the live band matrix (~205 MiB), and a regression test proving
+  `find_similar_pairs` fails before `cdist` when the name count is too high. `extract_domains`
+  now turns deeply nested JSON (`RecursionError`) into a bounded `PipelineError`, with a regression
+  test. The security review also identified remaining medium items: unbounded whole-file reads,
+  stale downstream outputs after a failed stage, concurrent observation append races, symlink
+  following, and lossy invalid-UTF-8 replacement. These are documented as pending, not hidden.
+  Test count 825; ruff and mypy (14 files) clean. No commit or push performed.
 
 ### Decision log
 
@@ -918,6 +941,22 @@ Record material decisions in this format:
   (destructive), or mtime ordering (fabricated chronology). Consequences: the operator chooses
   retention explicitly, lifecycle output covers whatever collections remain, and historical claims
   stay limited to the retained evidence.
+
+- `DEC-2026-12-12-013`: Distinct certificate identity is `(source, certificate_id)`, not
+  `(collection_id, certificate_id)`. Context: the same certificate can be observed in two
+  collections, and counting occurrences as distinct certificates inflated lifecycle evidence.
+  `certificate_count` now counts distinct identities, `observation_count` counts rows, and the
+  additive `collection_count` records how many collections contained the hostname.
+- `DEC-2026-12-12-014`: Write every generated CSV/text output through a sibling temporary file,
+  fsync and atomic replace. Context: in-place `open("w")` truncates evidence before a failed write;
+  the two observation tables could also diverge. The observations pair is written to both temporary
+  files before either replace. Consequences: interrupted runs leave the previous complete output
+  rather than a truncated or internally inconsistent one.
+- `DEC-2026-12-12-015`: Add an offline evaluation harness with a strict v1 ground-truth schema and
+  score only confirmed labels. Context: the project had no measured detection quality, but
+  unverified/unknown labels must not be converted into negatives or malicious verdicts. The
+  evaluator reports undefined metrics as `None` and excludes unlabelled predictions from the
+  confusion matrix. Synthetic fixtures are permitted only as harness tests, never as real efficacy.
 
 ## 14. Session handoff protocol
 

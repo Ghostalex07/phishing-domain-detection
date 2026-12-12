@@ -26,3 +26,5 @@ Thumbs.db
 
 # Documentation binaries
 *.pdf
+# Advisory lock file used while merging observation collections.
+data/*.lock

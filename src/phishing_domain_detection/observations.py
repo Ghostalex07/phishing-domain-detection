@@ -15,14 +15,31 @@ the six existing pipeline outputs.
 from __future__ import annotations
 
 import csv
+import errno
 import hashlib
 import logging
+import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import TextIO
 
-from .cli import PipelineError, require_fields, short_repr
+try:  # POSIX-only advisory locking. Windows has no fcntl; there the lock is a no-op.
+    import fcntl
+except ImportError:  # pragma: no cover - only reachable off POSIX
+    fcntl = None  # type: ignore[assignment]
+
+from .cli import (
+    PipelineError,
+    atomic_text_writer,
+    atomic_text_writers,
+    read_bytes_limited,
+    require_fields,
+    short_repr,
+)
 from .hostname import normalize, registrable_domain, safe_cell
 
 logger = logging.getLogger(__name__)
@@ -314,57 +331,65 @@ def collection_id(raw_bytes: bytes, collected_at: str = "") -> str:
 
 def collection_id_from_path(path: Path, collected_at: str = "") -> str:
     """Hash an input file exactly as stored on disk."""
-    return collection_id(path.read_bytes(), collected_at)
+    return collection_id(read_bytes_limited(path, field="CT dump"), collected_at)
+
+
+def _write_certificates(fh: TextIO, certificates: list[Certificate]) -> None:
+    writer = csv.writer(fh)
+    writer.writerow(CERTIFICATE_FIELDS)
+    for certificate in sorted(
+        certificates, key=lambda row: (row.collection_id, row.certificate_id)
+    ):
+        writer.writerow(
+            [
+                certificate.collection_id,
+                certificate.certificate_id,
+                safe_cell(certificate.common_name),
+                "" if certificate.issuer_ca_id is None else certificate.issuer_ca_id,
+                safe_cell(certificate.issuer_name),
+                safe_cell(certificate.not_before),
+                safe_cell(certificate.not_after),
+                safe_cell(certificate.entry_timestamp),
+                safe_cell(certificate.source),
+                safe_cell(certificate.collected_at),
+            ]
+        )
+
+
+def _write_observations(fh: TextIO, observations: list[Observation]) -> None:
+    writer = csv.writer(fh)
+    writer.writerow(OBSERVATION_FIELDS)
+    for observation in sorted(
+        observations,
+        key=lambda row: (
+            row.collection_id,
+            row.certificate_id,
+            row.hostname_normalized,
+        ),
+    ):
+        writer.writerow(
+            [
+                observation.collection_id,
+                observation.certificate_id,
+                safe_cell(observation.hostname_raw),
+                safe_cell(observation.hostname_normalized),
+                safe_cell(observation.registrable_domain),
+            ]
+        )
 
 
 def save_certificates(path: Path, certificates: list[Certificate]) -> None:
     """Write certificates sorted by ``(collection_id, certificate_id)``."""
     validate_certificates(certificates, path)
-    with path.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(CERTIFICATE_FIELDS)
-        for certificate in sorted(
-            certificates, key=lambda row: (row.collection_id, row.certificate_id)
-        ):
-            writer.writerow(
-                [
-                    certificate.collection_id,
-                    certificate.certificate_id,
-                    safe_cell(certificate.common_name),
-                    "" if certificate.issuer_ca_id is None else certificate.issuer_ca_id,
-                    safe_cell(certificate.issuer_name),
-                    safe_cell(certificate.not_before),
-                    safe_cell(certificate.not_after),
-                    safe_cell(certificate.entry_timestamp),
-                    safe_cell(certificate.source),
-                    safe_cell(certificate.collected_at),
-                ]
-            )
+    with atomic_text_writer(path) as fh:
+        _write_certificates(fh, certificates)
 
 
 def save_observations(path: Path, observations: list[Observation]) -> None:
     """Write observations sorted by their composite key."""
     validate_observations(observations, path)
-    with path.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(OBSERVATION_FIELDS)
-        for observation in sorted(
-            observations,
-            key=lambda row: (
-                row.collection_id,
-                row.certificate_id,
-                row.hostname_normalized,
-            ),
-        ):
-            writer.writerow(
-                [
-                    observation.collection_id,
-                    observation.certificate_id,
-                    safe_cell(observation.hostname_raw),
-                    safe_cell(observation.hostname_normalized),
-                    safe_cell(observation.registrable_domain),
-                ]
-            )
+    with atomic_text_writer(path) as fh:
+        _write_observations(fh, observations)
 
 
 def save_observation_tables(
@@ -373,10 +398,16 @@ def save_observation_tables(
     certificates: list[Certificate],
     observations: list[Observation],
 ) -> None:
-    """Validate cross-table references and write both tables."""
+    """Validate cross-table references and write both tables atomically.
+
+    Both files are written to sibling temporary files before either is replaced,
+    so an interruption cannot leave a new certificate table beside an old
+    observation table (or a half-written CSV).
+    """
     validate_references(certificates, observations)
-    save_certificates(certificates_path, certificates)
-    save_observations(observations_path, observations)
+    with atomic_text_writers([certificates_path, observations_path]) as handles:
+        _write_certificates(handles[0], certificates)
+        _write_observations(handles[1], observations)
 
 
 def _group_certificates(rows: list[Certificate]) -> dict[str, list[Certificate]]:
@@ -488,6 +519,51 @@ def _apply_retention(
     return kept_certificates, kept_observations
 
 
+def _observation_lock(certificates_path: Path) -> Path:
+    """Return the sibling lock file guarding a certificate/observation pair."""
+    return certificates_path.with_name(certificates_path.name + ".lock")
+
+
+@contextmanager
+def _exclusive_observation_lock(certificates_path: Path) -> Iterator[None]:
+    """Hold an exclusive advisory lock around the table read-merge-write.
+
+    Two concurrent runs that both append collections would otherwise read the
+    same "existing" tables, each merge only its own rows, and the last writer
+    would silently drop the other's evidence. The lock is taken on a sibling
+    ``<certificates>.lock`` file with ``flock`` (an advisory lock released when
+    the descriptor closes), and it is non-blocking: a second run fails fast with
+    an actionable :class:`PipelineError` rather than hanging or losing data.
+
+    The lock file is left in place, empty, after release. Removing it would race
+    with another process that already opened it, and an empty lock file carries
+    no stale state because the lock lives on the open descriptor, not its
+    contents. ``fcntl`` is POSIX-only; elsewhere this degrades to no lock rather
+    than crashing.
+    """
+    if fcntl is None:  # pragma: no cover - non-POSIX fallback
+        yield
+        return
+    lock_path = _observation_lock(certificates_path)
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            raise PipelineError(
+                f"{certificates_path}: another pipeline or enrichment run holds the "
+                f"observation lock {lock_path}"
+            ) from exc
+        try:
+            yield
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
+
+
 def persist_observation_tables(
     certificates_path: Path,
     observations_path: Path,
@@ -515,51 +591,56 @@ def persist_observation_tables(
         raise PipelineError("max_collections must be zero or greater")
 
     validate_references(certificates, observations)
-    if mode == "replace":
-        merged_certificates = list(certificates)
-        merged_observations = list(observations)
-    else:
-        has_certificates = certificates_path.is_file()
-        has_observations = observations_path.is_file()
-        if has_certificates != has_observations:
-            raise PipelineError("observation tables must both exist or both be absent for append")
-        if not has_certificates:
+    # Both modes read and/or replace the same pair of tables, so both hold the
+    # lock: a replace must not race an append that is mid-merge.
+    with _exclusive_observation_lock(certificates_path):
+        if mode == "replace":
             merged_certificates = list(certificates)
             merged_observations = list(observations)
         else:
-            existing_certificates, existing_observations = load_observation_tables(
-                certificates_path, observations_path
-            )
-            _check_collection_conflicts(
-                existing_certificates,
-                existing_observations,
-                certificates,
-                observations,
-            )
-            certificate_map = {
-                (row.collection_id, row.certificate_id): row
-                for row in existing_certificates + certificates
-            }
-            observation_map = {
-                (
-                    row.collection_id,
-                    row.certificate_id,
-                    row.hostname_normalized,
-                ): row
-                for row in existing_observations + observations
-            }
-            merged_certificates = list(certificate_map.values())
-            merged_observations = list(observation_map.values())
+            has_certificates = certificates_path.is_file()
+            has_observations = observations_path.is_file()
+            if has_certificates != has_observations:
+                raise PipelineError(
+                    "observation tables must both exist or both be absent for append"
+                )
+            if not has_certificates:
+                merged_certificates = list(certificates)
+                merged_observations = list(observations)
+            else:
+                existing_certificates, existing_observations = load_observation_tables(
+                    certificates_path, observations_path
+                )
+                _check_collection_conflicts(
+                    existing_certificates,
+                    existing_observations,
+                    certificates,
+                    observations,
+                )
+                certificate_map = {
+                    (row.collection_id, row.certificate_id): row
+                    for row in existing_certificates + certificates
+                }
+                observation_map = {
+                    (
+                        row.collection_id,
+                        row.certificate_id,
+                        row.hostname_normalized,
+                    ): row
+                    for row in existing_observations + observations
+                }
+                merged_certificates = list(certificate_map.values())
+                merged_observations = list(observation_map.values())
 
-    merged_certificates, merged_observations = _apply_retention(
-        merged_certificates, merged_observations, max_collections
-    )
-    save_observation_tables(
-        certificates_path,
-        observations_path,
-        merged_certificates,
-        merged_observations,
-    )
+        merged_certificates, merged_observations = _apply_retention(
+            merged_certificates, merged_observations, max_collections
+        )
+        save_observation_tables(
+            certificates_path,
+            observations_path,
+            merged_certificates,
+            merged_observations,
+        )
 
 
 def _cell(row: dict[str, str | None], field: str, path: Path) -> str:

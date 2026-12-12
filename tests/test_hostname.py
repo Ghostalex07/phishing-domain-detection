@@ -358,3 +358,8 @@ def test_safe_cell_output_is_always_inert():
         cleaned = safe_cell(raw)
         assert not cleaned.startswith(("=", "+", "-", "@"))
         assert not any(character in cleaned for character in "\r\n\x00\x1b\x7f")
+
+
+def test_safe_cell_strips_unicode_line_and_paragraph_separators():
+    """U+0085/U+2028/U+2029 can break lines in tools that do not treat them as C0."""
+    assert safe_cell("a\u0085b\u2028c\u2029d") == "abcd"

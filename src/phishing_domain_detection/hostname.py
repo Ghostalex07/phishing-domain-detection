@@ -47,7 +47,7 @@ _PSL = PublicSuffixList(accept_unknown=True)
 # prefixes; the C0 range covers embedded newlines and NUL, which would otherwise
 # let one input cell forge extra records in a line-oriented format such as
 # clusters.txt.
-_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\u0085\u2028\u2029]")
 DANGEROUS_PREFIXES = ("=", "+", "-", "@")
 
 # Public suffixes made of more than one label. This curated set takes precedence

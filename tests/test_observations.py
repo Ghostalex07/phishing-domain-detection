@@ -2,11 +2,12 @@
 
 import csv
 import json
+import os
 
 import pytest
 from conftest import OUTPUT_FILES, assert_output_invariant
 
-from phishing_domain_detection import extract_domains, observations, pipeline
+from phishing_domain_detection import cli, extract_domains, observations, pipeline
 from phishing_domain_detection.cli import PipelineError
 
 
@@ -390,6 +391,14 @@ def test_read_observation_tables_uses_the_raw_file_bytes(tmp_path):
     assert rows[0].hostname_normalized == "example.com"
 
 
+def test_collection_id_from_path_rejects_an_oversized_dump(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "MAX_INPUT_BYTES", 4)
+    path = tmp_path / "crtsh_raw.json"
+    path.write_bytes(b"12345")
+    with pytest.raises(PipelineError, match="4-byte input limit"):
+        observations.collection_id_from_path(path)
+
+
 def test_new_extraction_does_not_change_any_existing_output(tmp_path):
     raw = json.dumps([_record()]).encode("utf-8")
     (tmp_path / "crtsh_raw.json").write_bytes(raw)
@@ -531,3 +540,52 @@ def test_merge_rejects_conflicting_values_for_the_same_key(tmp_path):
             [conflicting],
             [_observation(collection_id=_collection_id(b"same"))],
         )
+
+
+@pytest.mark.parametrize("mode", ["append", "replace"])
+def test_persist_reports_lock_contention_as_a_pipeline_error(tmp_path, mode):
+    """A second run holding the advisory lock must fail, not interleave a merge."""
+    fcntl = pytest.importorskip("fcntl")
+    cert_path = tmp_path / observations.DEFAULT_CERTIFICATES
+    obs_path = tmp_path / observations.DEFAULT_OBSERVATIONS
+    lock_path = cert_path.with_name(cert_path.name + ".lock")
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(PipelineError, match="observation lock"):
+            observations.persist_observation_tables(
+                cert_path,
+                obs_path,
+                *_collection(_collection_id(b"one")),
+                mode=mode,
+            )
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
+    # Contention is a hard failure before any table is written.
+    assert not cert_path.exists()
+    assert not obs_path.exists()
+
+
+def test_appending_succeeds_after_the_previous_run_released_the_lock(tmp_path):
+    fcntl = pytest.importorskip("fcntl")
+    cert_path = tmp_path / observations.DEFAULT_CERTIFICATES
+    obs_path = tmp_path / observations.DEFAULT_OBSERVATIONS
+    observations.persist_observation_tables(
+        cert_path, obs_path, *_collection(_collection_id(b"one"), certificate_id=1)
+    )
+
+    # The lock file is still there, but the descriptor that held it is closed, so
+    # a later run can take the lock and merge its own collection.
+    lock_path = cert_path.with_name(cert_path.name + ".lock")
+    descriptor = os.open(lock_path, os.O_RDWR)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
+
+    observations.persist_observation_tables(
+        cert_path, obs_path, *_collection(_collection_id(b"two"), certificate_id=2)
+    )
+    assert len(observations.load_certificates(cert_path)) == 2

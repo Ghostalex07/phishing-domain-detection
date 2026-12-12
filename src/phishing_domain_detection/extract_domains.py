@@ -9,8 +9,11 @@ from typing import Any
 from .cli import (
     PipelineError,
     add_common_args,
+    atomic_text_writer,
     config_logging,
     raise_csv_field_limit,
+    read_bytes_limited,
+    read_text_limited,
     resolve_input,
     resolve_path,
     run_step,
@@ -86,7 +89,7 @@ def extract_domains(records: list[dict[str, Any]]) -> set[str]:
 def _parse_records(text: str, path: Path) -> list[dict[str, Any]]:
     try:
         payload = json.loads(text)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise PipelineError(f"{path}: invalid JSON ({exc})") from exc
     if not isinstance(payload, list):
         raise PipelineError(
@@ -104,8 +107,7 @@ def load_records(path: Path) -> list[dict[str, Any]]:
             is how crt.sh reports rate limiting, and iterating a dict would
             otherwise yield its keys and fail with a confusing ``AttributeError``.
     """
-    with path.open("r", encoding="utf-8", errors="replace") as fh:
-        return _parse_records(fh.read(), path)
+    return _parse_records(read_text_limited(path, field="CT dump"), path)
 
 
 def load_records_from_bytes(raw_bytes: bytes, path: Path) -> list[dict[str, Any]]:
@@ -228,7 +230,7 @@ def read_observation_tables(
     is optional and stays empty for historical data; no file mtime, Git date or
     CT entry timestamp is used as a substitute.
     """
-    raw_bytes = path.read_bytes()
+    raw_bytes = read_bytes_limited(path, field="CT dump")
     records = load_records_from_bytes(raw_bytes, path)
     return build_observation_tables(records, collection_id(raw_bytes, collected_at), collected_at)
 
@@ -240,7 +242,7 @@ def save_domains(path: Path, domains: set[str]) -> None:
     inert if it is opened in a spreadsheet or fed to a later stage that trusts it
     on the strength of having been written here.
     """
-    with path.open("w", encoding="utf-8") as fh:
+    with atomic_text_writer(path) as fh:
         fh.writelines(f"{safe_cell(domain)}\n" for domain in sorted(domains))
 
 
@@ -302,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
             args.data_dir, DEFAULT_OBSERVATIONS, args.observations_output
         )
         logger.info("Loading CT records from %s", input_path)
-        raw_bytes = input_path.read_bytes()
+        raw_bytes = read_bytes_limited(input_path, field="CT dump")
         records = load_records_from_bytes(raw_bytes, input_path)
         collection_key = collection_id(raw_bytes, args.collected_at)
         domains = extract_domains(records)

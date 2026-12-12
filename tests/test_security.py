@@ -905,6 +905,6 @@ def test_lifecycle_reader_rejects_a_formula_hostname(tmp_path):
     with path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
         writer.writerow(lifecycle.LIFECYCLE_FIELDS)
-        writer.writerow(["=cmd", "example.com", "", "", 1, 1, "", "", 1])
+        writer.writerow(["=cmd", "example.com", "", "", 1, 1, "", "", 1, 1])
     with pytest.raises(PipelineError, match="hostname_normalized"):
         lifecycle.load_lifecycle(path)

@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from phishing_domain_detection import cli
 from phishing_domain_detection.cli import (
     DEFAULT_DATA_DIR,
     PipelineError,
@@ -79,6 +80,53 @@ def test_resolve_threshold_rejects_values_outside_the_range(value):
 def test_resolve_threshold_names_the_flag():
     with pytest.raises(PipelineError, match="--pair-threshold"):
         resolve_threshold(0.0, "--pair-threshold")
+
+
+def test_read_bytes_limited_accepts_input_exactly_at_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "MAX_INPUT_BYTES", 8)
+    path = tmp_path / "input.bin"
+    path.write_bytes(b"12345678")
+    assert cli.read_bytes_limited(path, field="CT dump") == b"12345678"
+
+
+def test_read_bytes_limited_rejects_oversized_input(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "MAX_INPUT_BYTES", 8)
+    path = tmp_path / "input.bin"
+    path.write_bytes(b"123456789")
+    with pytest.raises(PipelineError) as excinfo:
+        cli.read_bytes_limited(path, field="CT dump")
+    message = str(excinfo.value)
+    assert str(path) in message
+    assert "CT dump" in message
+    assert "8-byte input limit" in message
+
+
+def test_read_bytes_limited_checks_the_length_after_reading(tmp_path, monkeypatch):
+    """A file can grow between ``stat`` and ``read``; the second check must catch it."""
+    path = tmp_path / "input.bin"
+    path.write_bytes(b"123456789")
+    monkeypatch.setattr(cli, "MAX_INPUT_BYTES", 8)
+
+    class SmallStat:
+        st_size = 1
+
+    monkeypatch.setattr(Path, "stat", lambda self: SmallStat())
+    with pytest.raises(PipelineError, match="8-byte input limit"):
+        cli.read_bytes_limited(path, field="CT dump")
+
+
+def test_read_text_limited_decodes_and_replaces_bad_bytes(tmp_path):
+    path = tmp_path / "input.txt"
+    path.write_bytes(b"ok\xff")
+    assert cli.read_text_limited(path, field="text") == "ok\ufffd"
+
+
+def test_read_text_limited_shares_the_byte_ceiling(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "MAX_INPUT_BYTES", 4)
+    path = tmp_path / "input.txt"
+    path.write_text("12345", encoding="utf-8")
+    with pytest.raises(PipelineError, match="4-byte input limit"):
+        cli.read_text_limited(path, field="text")
 
 
 def test_run_step_returns_zero_on_success():

@@ -11,6 +11,7 @@ from pathlib import Path
 from .cli import (
     PipelineError,
     add_common_args,
+    atomic_text_writer,
     config_logging,
     raise_csv_field_limit,
     require_fields,
@@ -74,9 +75,11 @@ def load_base_domains(path: Path) -> list[str]:
         reader = csv.DictReader(fh)
         require_fields(reader.fieldnames, ("base_domain",), path)
         for row in reader:
-            base = normalize_label(row["base_domain"])
+            base = normalize_label(row["base_domain"] or "")
             if base is None:
-                raise PipelineError(f"{path}: bad base_domain {short_repr(row['base_domain'])}")
+                raise PipelineError(
+                    f"{path}: bad base_domain {short_repr(row['base_domain'] or '')}"
+                )
             bases.append(base)
     return bases
 
@@ -101,7 +104,7 @@ def select_base_domain(members: list[str], frequency: dict[str, int]) -> str:
     """Choose the representative name for a cluster.
 
     The policy is *shortest name wins, most frequent breaks ties*. The base
-    domain is the label step 6 compares new registrations against, so the
+    domain is the label step 6 compares candidate domains against, so the
     shortest member is the one most likely to be the canonical spelling rather
     than a decoration bolted onto it (``ad-digital`` over ``pazdigital``).
     Certificate Transparency frequency is only a tie-breaker: it reflects how
@@ -145,7 +148,7 @@ def save_base_domains(path: Path, rows: list[BaseDomain]) -> None:
     bases, and ``cluster_size`` makes unusually large (chained) clusters
     visible to an analyst.
     """
-    with path.open("w", newline="", encoding="utf-8") as fh:
+    with atomic_text_writer(path) as fh:
         writer = csv.writer(fh)
         writer.writerow(CSV_FIELDS)
         for index, row in enumerate(rows, start=1):

@@ -3,9 +3,13 @@
 import argparse
 import csv
 import logging
+import os
 import sys
-from collections.abc import Callable, Sequence
+import tempfile
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
+from typing import TextIO
 
 # Relative to the current directory on purpose: it works the same for an
 # editable checkout, a wheel install and a plain `git clone`, whereas deriving it
@@ -14,11 +18,58 @@ DEFAULT_DATA_DIR = Path("data")
 
 LOG_FORMAT = "%(asctime)s | %(levelname)-7s | %(message)s"
 
+#: Hard ceiling for a whole-file read. The CT dump and the CSV tables are read
+#: into memory, so a hostile or accidental multi-gigabyte file must fail as an
+#: actionable :class:`PipelineError` instead of exhausting memory. The value is
+#: deliberately generous (512 MiB) so ordinary datasets are never truncated;
+#: callers that must handle more should stream instead of raising this.
+MAX_INPUT_BYTES = 512 * 1024 * 1024
+
 logger = logging.getLogger(__name__)
 
 
 class PipelineError(Exception):
     """A failure the user can act on: missing file, malformed data, bad flag."""
+
+
+def _reject_oversized(path: Path, size: int, field: str) -> None:
+    if size > MAX_INPUT_BYTES:
+        raise PipelineError(
+            f"{path}: {field} is {size} bytes, above the {MAX_INPUT_BYTES}-byte input limit"
+        )
+
+
+def read_bytes_limited(path: Path, *, field: str) -> bytes:
+    """Read a whole file as bytes, refusing anything above :data:`MAX_INPUT_BYTES`.
+
+    The size is checked from ``stat`` before allocating the read *and* from the
+    actual bytes returned afterwards, because a file can grow between the two
+    calls. Oversized input is a hard error and is never silently truncated, so a
+    downstream stage can never mistake a partial dump for complete evidence.
+
+    Args:
+        path: The input file to read.
+        field: Human-readable name for the input, used in the error message.
+
+    Raises:
+        PipelineError: naming the path, the field and the limit when the file is
+            larger than :data:`MAX_INPUT_BYTES`, before or after reading it.
+    """
+    _reject_oversized(path, path.stat().st_size, field)
+    data = path.read_bytes()
+    _reject_oversized(path, len(data), field)
+    return data
+
+
+def read_text_limited(path: Path, *, field: str) -> str:
+    """Read a whole UTF-8 text file under the same bounded-input ceiling.
+
+    Decoding is lossy on purpose (``errors="replace"``), matching every other
+    reader: a malformed byte becomes a replacement character and is then
+    rejected by the relevant validator, rather than aborting the run with a
+    ``UnicodeDecodeError``.
+    """
+    return read_bytes_limited(path, field=field).decode("utf-8", errors="replace")
 
 
 def add_common_args(parser: argparse.ArgumentParser) -> None:
@@ -88,6 +139,77 @@ def short_repr(value: object, width: int = 80) -> str:
     if len(text) > width:
         text = text[: width - 3] + "..."
     return text
+
+
+def _existing_mode(path: Path) -> int:
+    try:
+        return path.stat().st_mode & 0o777
+    except FileNotFoundError:
+        return 0o644
+
+
+@contextmanager
+def atomic_text_writer(path: Path) -> Iterator[TextIO]:
+    """Write a text file through a sibling temporary file and ``os.replace``.
+
+    A failure while writing must not leave the previous evidence table truncated.
+    The temporary file lives in the destination directory so the final replace is
+    atomic on the same filesystem.
+    """
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    temporary = Path(temporary_name)
+    handle: TextIO | None = None
+    try:
+        handle = os.fdopen(fd, "w", newline="", encoding="utf-8")
+        yield handle
+        handle.flush()
+        os.fsync(handle.fileno())
+        handle.close()
+        handle = None
+        temporary.chmod(_existing_mode(path))
+        temporary.replace(path)
+    except BaseException:
+        if handle is not None and not handle.closed:
+            handle.close()
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+@contextmanager
+def atomic_text_writers(paths: Sequence[Path]) -> Iterator[list[TextIO]]:
+    """Prepare several sibling temporary files, then replace all destinations.
+
+    Multi-file replace is not a single filesystem transaction, but both outputs
+    are fully written and fsynced before either destination is touched. That
+    prevents the common failure where one table is new and the other is missing.
+    """
+    handles: list[TextIO] = []
+    temporaries: list[Path] = []
+    try:
+        for path in paths:
+            fd, temporary_name = tempfile.mkstemp(
+                prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+            )
+            temporaries.append(Path(temporary_name))
+            handles.append(os.fdopen(fd, "w", newline="", encoding="utf-8"))
+        yield handles
+        for handle in handles:
+            handle.flush()
+            os.fsync(handle.fileno())
+        for handle in handles:
+            handle.close()
+        for temporary, path in zip(temporaries, paths, strict=True):
+            temporary.chmod(_existing_mode(path))
+            temporary.replace(path)
+    except BaseException:
+        for handle in handles:
+            if not handle.closed:
+                handle.close()
+        for temporary in temporaries:
+            temporary.unlink(missing_ok=True)
+        raise
 
 
 def resolve_threshold(value: float, flag: str) -> float:

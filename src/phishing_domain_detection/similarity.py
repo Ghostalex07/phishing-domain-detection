@@ -12,6 +12,7 @@ from rapidfuzz.distance import Indel
 from .cli import (
     PipelineError,
     add_common_args,
+    atomic_text_writer,
     config_logging,
     raise_csv_field_limit,
     require_fields,
@@ -44,6 +45,11 @@ BLOCK_SIZE = 256
 # rather than silently drop matches, because an analyst acting on a truncated
 # report is worse off than one whose run stopped.
 MAX_PAIRS = 1_000_000
+
+# The live score matrix is BLOCK_SIZE * n * 8 bytes: about 205 MiB at 100,000
+# names. Above that, a single band can exhaust memory before MAX_PAIRS gets a
+# chance to fire. This is a separate, explicit ceiling on input size.
+MAX_NAMES = 100_000
 
 
 def find_similar_pairs(
@@ -84,6 +90,11 @@ def find_similar_pairs(
     """
     pairs: list[tuple[str, str, float]] = []
     count = len(names)
+    if count > MAX_NAMES:
+        raise PipelineError(
+            f"input has {count} names, above the {MAX_NAMES}-name memory ceiling; "
+            f"narrow the input or raise MAX_NAMES deliberately"
+        )
     if count < 2:
         return pairs
 
@@ -162,7 +173,7 @@ def _checked_label(value: str, path: Path) -> str:
 
 def save_pairs(path: Path, pairs: list[tuple[str, str, float]]) -> None:
     """Persist the similar pairs as CSV."""
-    with path.open("w", newline="", encoding="utf-8") as fh:
+    with atomic_text_writer(path) as fh:
         writer = csv.writer(fh)
         writer.writerow(CSV_FIELDS)
         for name1, name2, score in pairs:

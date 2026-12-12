@@ -9,6 +9,7 @@ from pathlib import Path
 from .cli import (
     PipelineError,
     add_common_args,
+    atomic_text_writer,
     config_logging,
     raise_csv_field_limit,
     resolve_input,
@@ -72,7 +73,7 @@ def write_clusters(path: Path, clusters: list[set[str]]) -> None:
     newline. Control characters are stripped again on the way out so that the
     format cannot be broken by a name that arrived from somewhere unvalidated.
     """
-    with path.open("w", encoding="utf-8") as fh:
+    with atomic_text_writer(path) as fh:
         for index, cluster in enumerate(clusters, start=1):
             members = ", ".join(sorted(safe_cell(member) for member in cluster))
             fh.write(f"Cluster {index}: {members}\n")

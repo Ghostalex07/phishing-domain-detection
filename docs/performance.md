@@ -124,6 +124,7 @@ asymptotics.
 - After the change, band `k` is scored against `n - start_k` names. For
   `n` a multiple of `B`, the total is `n²/2 + nB/2`: the upper triangle plus a
   band-sized overhead. At 12,000 names that is 73.5M cells instead of 144M.
+- A hard `MAX_NAMES` ceiling (100,000) rejects inputs whose live band matrix would exceed roughly 205 MiB before allocation; it complements `MAX_PAIRS`, which bounds retained pairs.
 - The live score matrix is bounded by `B × n` cells, or `8 × B × n` bytes for
   `float64`: 24.6 MiB at 12,000 names and 49.2 MiB at 24,000. The full matrix is
   never allocated.

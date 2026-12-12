@@ -47,6 +47,7 @@ phishing-cluster = "phishing_domain_detection.clustering:main"
 phishing-base = "phishing_domain_detection.base_domain:main"
 phishing-detect = "phishing_domain_detection.detect_new:main"
 phishing-lifecycle = "phishing_domain_detection.lifecycle:main"
+phishing-evaluate = "phishing_domain_detection.evaluation:main"
 phishing-pipeline = "phishing_domain_detection.pipeline:main"
 
 [tool.setuptools.packages.find]

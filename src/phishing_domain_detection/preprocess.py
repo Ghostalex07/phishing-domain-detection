@@ -5,12 +5,14 @@ from __future__ import annotations
 import argparse
 import csv
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 from .cli import (
     PipelineError,
     add_common_args,
+    atomic_text_writer,
     config_logging,
     raise_csv_field_limit,
     require_fields,
@@ -45,7 +47,7 @@ class DomainCount:
         return DomainCount(domain=self.domain, count=self.count + 1)
 
 
-def count_labels(domains: list[str]) -> dict[str, DomainCount]:
+def count_labels(domains: Iterable[str]) -> dict[str, DomainCount]:
     """Count how many times each primary label appears in the raw domain list.
 
     Only the first label of a registrable domain becomes the ``name`` (so
@@ -127,7 +129,7 @@ def load_names(path: Path) -> list[str]:
 
 def save_counts(path: Path, counts: dict[str, DomainCount]) -> None:
     """Persist the label counts as CSV sorted alphabetically by name."""
-    with path.open("w", newline="", encoding="utf-8") as fh:
+    with atomic_text_writer(path) as fh:
         writer = csv.writer(fh)
         writer.writerow(CSV_FIELDS)
         for name in sorted(counts):
@@ -158,7 +160,10 @@ def main(argv: list[str] | None = None) -> int:
         input_path = resolve_input(args.data_dir, DEFAULT_INPUT, args.input)
         output_path = resolve_path(args.data_dir, DEFAULT_OUTPUT, args.output)
         with input_path.open("r", encoding="utf-8", errors="replace") as fh:
-            counts = count_labels(fh.readlines())
+            # Iterate the file lazily: ``readlines()`` would hold every line in
+            # memory at once, which is exactly what a hostile input should not be
+            # able to force. ``count_labels`` consumes an iterable.
+            counts = count_labels(fh)
         save_counts(output_path, counts)
         logger.info("Preprocessed %d unique names -> %s", len(counts), output_path)
 

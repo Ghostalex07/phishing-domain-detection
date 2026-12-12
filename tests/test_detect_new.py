@@ -95,6 +95,12 @@ def test_no_suspects_gives_an_empty_list():
     assert detect_new.find_suspects([], ["absbook"]) == []
 
 
+def test_a_same_label_under_another_suffix_is_not_a_typosquat():
+    """paypal.co.uk is the same brand; paypal.com.example.org is not."""
+    assert detect_new.find_suspects([("paypal.co.uk", "paypal.co")], ["paypal"]) == []
+    assert detect_new.find_suspects([("paypal.com.example.org", "paypal.com.example")], ["paypal"])
+
+
 def test_load_new_domains_strips_only_the_tld(tmp_path):
     path = tmp_path / "new_domains.txt"
     path.write_text("login.bank.co.uk\nabsbok.com\n", encoding="utf-8")

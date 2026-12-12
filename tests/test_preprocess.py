@@ -10,6 +10,13 @@ def test_counts_primary_labels():
     assert counts["example"].count == 1
 
 
+def test_count_labels_consumes_a_streaming_iterator():
+    """``main`` passes the file handle directly, so the parameter must stay Iterable."""
+    counts = preprocess.count_labels(iter(["google.com", "google.net"]))
+    assert counts["google"].count == 2
+    assert counts["google"].domain == "google.com"
+
+
 def test_keeps_first_seen_domain():
     counts = preprocess.count_labels(["google.com", "google.net"])
     assert counts["google"].domain == "google.com"

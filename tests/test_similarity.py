@@ -142,3 +142,15 @@ def test_main_rejects_an_out_of_range_threshold(tmp_path, capsys):
     (tmp_path / "domains_clean.csv").write_text("name,domain,count\n", encoding="utf-8")
     assert similarity.main(["--data-dir", str(tmp_path), "--threshold", "1.5"]) == 1
     assert "--threshold must be" in capsys.readouterr().err
+
+
+def test_the_name_ceiling_fails_before_allocating_a_band(monkeypatch):
+    """A huge name list must fail before cdist can allocate a giant matrix."""
+    monkeypatch.setattr(similarity, "MAX_NAMES", 2)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("cdist must not run above MAX_NAMES")
+
+    monkeypatch.setattr(similarity.process, "cdist", forbidden)
+    with pytest.raises(PipelineError, match="memory ceiling"):
+        similarity.find_similar_pairs(["a.com", "b.com", "c.com"])

@@ -121,3 +121,10 @@ def test_main_reports_a_missing_input(tmp_path):
 def test_main_reports_a_missing_cluster_file(tmp_path):
     preprocess.save_counts(tmp_path / "domains_clean.csv", preprocess.count_labels(["a.com"]))
     assert base_domain.main(["--data-dir", str(tmp_path)]) == 1
+
+
+def test_reader_rejects_a_ragged_row_without_a_base_domain(tmp_path):
+    path = tmp_path / base_domain.DEFAULT_OUTPUT
+    path.write_text("cluster_id,base_domain,members\n1\n", encoding="utf-8")
+    with pytest.raises(PipelineError, match="bad base_domain"):
+        base_domain.load_base_domains(path)

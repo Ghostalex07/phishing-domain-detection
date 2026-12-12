@@ -51,6 +51,7 @@ def test_schema_order_is_explicit():
         "system_first_observed",
         "system_last_observed",
         "observation_count",
+        "collection_count",
     )
 
 
@@ -71,8 +72,23 @@ def test_groups_by_hostname_and_counts_certificates_and_observations():
     assert www.certificate_count == 2
     assert www.issuer_count == 1
     assert www.observation_count == 2
+    assert www.collection_count == 1
     assert www.ct_first_entry == "2013-01-01T00:00:00"
     assert www.ct_last_entry == "2014-01-01T00:00:00"
+
+
+def test_one_certificate_seen_in_two_collections_is_one_certificate():
+    """The same cert in two collections is one certificate, two observations."""
+    certificates = [
+        _certificate(1, collection_id=CID, collected_at="2026-01-01T00:00:00+00:00"),
+        _certificate(1, collection_id=OTHER, collected_at="2026-02-01T00:00:00+00:00"),
+    ]
+    rows = [_observation(1, collection_id=CID), _observation(1, collection_id=OTHER)]
+    row = lifecycle.build_lifecycle(certificates, rows)[0]
+    assert row.certificate_count == 1
+    assert row.observation_count == 2
+    assert row.collection_count == 2
+    assert row.issuer_count == 1
 
 
 def test_system_observation_bounds_come_only_from_collected_at():
@@ -149,7 +165,7 @@ def test_reader_rejects_a_bad_count(tmp_path):
     with path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
         writer.writerow(lifecycle.LIFECYCLE_FIELDS)
-        writer.writerow(["www.example.com", "example.com", "", "", "not-a-count", 1, "", "", 1])
+        writer.writerow(["www.example.com", "example.com", "", "", "not-a-count", 1, "", "", 1, 1])
     with pytest.raises(PipelineError, match="certificate_count"):
         lifecycle.load_lifecycle(path)
 
@@ -159,7 +175,7 @@ def test_reader_rejects_an_unsafe_hostname(tmp_path):
     with path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
         writer.writerow(lifecycle.LIFECYCLE_FIELDS)
-        writer.writerow(["=cmd", "example.com", "", "", 1, 1, "", "", 1])
+        writer.writerow(["=cmd", "example.com", "", "", 1, 1, "", "", 1, 1])
     with pytest.raises(PipelineError, match="hostname_normalized"):
         lifecycle.load_lifecycle(path)
 

@@ -22,6 +22,7 @@ from .cli import (
     add_common_args,
     config_logging,
     raise_csv_field_limit,
+    read_bytes_limited,
     resolve_input,
     resolve_path,
     resolve_threshold,
@@ -75,7 +76,7 @@ def run_pipeline(
     # 1 - Extract registrable domains and additive observation tables.
     with step(1):
         input_path = resolve_input(data_dir, extract_domains.DEFAULT_INPUT, None)
-        raw_bytes = input_path.read_bytes()
+        raw_bytes = read_bytes_limited(input_path, field="CT dump")
         records = extract_domains.load_records_from_bytes(raw_bytes, input_path)
         collection_key = observations.collection_id(raw_bytes, collected_at)
         domains = extract_domains.extract_domains(records)
@@ -124,7 +125,7 @@ def run_pipeline(
         base_domain.save_base_domains(data_dir / base_domain.DEFAULT_OUTPUT, selected)
         logger.info("Selected %d base domains -> %s", len(selected), base_domain.DEFAULT_OUTPUT)
 
-    # 6 - Flag new registrations that resemble a base domain.
+    # 6 - Flag candidate domains that resemble a base domain.
     with step(6):
         new_path = data_dir / detect_new.DEFAULT_NEW
         if not new_path.is_file():

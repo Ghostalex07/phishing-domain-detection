@@ -161,7 +161,7 @@ looking at timestamps.
 | `similarity` | label pairs and scores | all provenance |
 | `clustering` | label clusters | all provenance |
 | `base_domain` | candidate representative and reason | all provenance |
-| `detect_new` | new domain, matched candidate base, score, method, threshold | when either was observed |
+| `detect_new` | candidate domain, matched candidate base, score, method, threshold | when either was observed |
 
 The loss happens at step 1: `extract_domains()` returns `set[str]`. The source
 record is not carried alongside the domain, so no later stage can recover a
@@ -338,8 +338,11 @@ Do not store these in the source-of-truth tables:
   unknown for the bundled dump.
 - `ct_first_entry` / `ct_last_entry`: derive from `entry_timestamp`; these are
   CT log times, not domain appearance.
-- `certificate_count`, `issuer_count`, `observation_count`: aggregate from
-  certificate IDs and issuer names.
+- `certificate_count`: distinct `(source, certificate_id)` identities for the
+  hostname, so the same certificate seen in two collections is one certificate.
+- `collection_count`: distinct collection IDs in which the hostname was seen.
+- `issuer_count`: distinct CA IDs, or issuer names when no CA ID exists.
+- `observation_count`: number of observation rows for the hostname.
 - `domain_age`, `registration_time`: unavailable without another source.
 - `is_wildcard`: derive from `hostname_raw`.
 - `hostname_normalized` and `registrable_domain`: technically derivable from
@@ -421,10 +424,11 @@ the concrete policies the code and tests enforce:
 | `registrable_domain` | eTLD+1, checked consistent across the hostname's rows |
 | `ct_first_entry` | Earliest `entry_timestamp` among the hostname's certificates, or empty |
 | `ct_last_entry` | Latest `entry_timestamp` among the hostname's certificates, or empty |
-| `certificate_count` | Distinct `(collection_id, certificate_id)` pairs |
+| `certificate_count` | Distinct `(source, certificate_id)` identities; the same certificate in two collections counts once |
 | `issuer_count` | Distinct CA IDs, or issuer names when no CA ID exists; missing values do not count |
 | `system_first_observed` | Earliest explicit `collected_at`, or empty when unknown |
 | `system_last_observed` | Latest explicit `collected_at`, or empty when unknown |
+| `collection_count` | Number of distinct collections in which the hostname was seen |
 | `observation_count` | Number of observation rows for the hostname |
 
 Naive and timezone-aware source timestamps are never compared with each other.

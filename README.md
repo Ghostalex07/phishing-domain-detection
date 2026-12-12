@@ -21,7 +21,7 @@ Phishing campaigns frequently rely on **typosquatting** — registering lookalik
 3. **Score** every pair of names with a **normalized edit-distance** ratio.
 4. **Cluster** similar names with graph **connected components**.
 5. **Select** a representative *candidate* domain per cluster.
-6. **Monitor** lists of new registrations and flag high-similarity or substring matches, recording the rule and threshold that flagged each one.
+6. **Monitor** candidate domain lists and flag high-similarity or substring matches, recording the rule and threshold that flagged each one.
 
 It is designed to be *explainable*: every suspicion carries a concrete matched base, a similarity score, the rule that fired and the threshold in force. None of those is a probability or a verdict.
 
@@ -64,8 +64,9 @@ Run any of them with `--help` for the full list of options.
 | `phishing-similarity` | Find pairs above a name-similarity threshold | `domains_clean.csv` | `similar_pairs.csv` |
 | `phishing-cluster` | Group pairs into clusters (connected components) | `similar_pairs.csv` | `clusters.txt` |
 | `phishing-base` | Pick a representative base domain per cluster | `clusters.txt` + `domains_clean.csv` | `base_domains.csv` |
-| `phishing-detect` | Flag new registrations that resemble a base | `base_domains.csv` + `new_domains.txt` | `suspect_domains.csv` |
+| `phishing-detect` | Flag candidate domains that resemble a base | `base_domains.csv` + `new_domains.txt` | `suspect_domains.csv` |
 | `phishing-lifecycle` | Derive CT/system hostname bounds from the observation tables | `certificates.csv` + `observations.csv` | `hostname_lifecycle.csv` |
+| `phishing-evaluate` | Score suspect predictions against a strict labelled ground-truth CSV | `ground_truth.csv` + `suspect_domains.csv` | stdout / `--json` |
 | `phishing-pipeline` | Execute steps 1-6 in one shot | — | — |
 
 Example — a single step with a custom threshold and output path:
@@ -90,7 +91,7 @@ All tools accept `--data-dir <path>` to point at a different dataset directory a
 ### Tuning the thresholds
 
 - `--pair-threshold` (default `0.8`) controls how strictly names are paired during clustering.
-- `--detect-threshold` (default `0.75`) controls how strictly a new domain must resemble a base to be flagged.
+- `--detect-threshold` (default `0.75`) controls how strictly a candidate domain must resemble a base to be flagged.
 
 Lower thresholds capture more candidates (with more false positives); higher thresholds are stricter.
 
@@ -99,7 +100,7 @@ Lower thresholds capture more candidates (with more false positives); higher thr
 ## 📊 Example Results
 
 The system cleanly surfaces common typosquatting patterns from a small list of
-new registrations:
+candidate domains:
 
 | New Domain | Matched Base | Similarity | Method | Threshold |
 | :--- | :--- | :--- | :--- | :--- |
@@ -163,8 +164,10 @@ the six detection outputs:
 `hostname_lifecycle.csv` is derived by `phishing-lifecycle`:
 `hostname_normalized, registrable_domain, ct_first_entry, ct_last_entry,
 certificate_count, issuer_count, system_first_observed, system_last_observed,
-observation_count`. CT bounds come only from `entry_timestamp`; `system_*`
-bounds come only from `collected_at` and stay empty when it is unknown.
+observation_count, collection_count`. CT bounds come only from `entry_timestamp`;
+`system_*` bounds come only from `collected_at` and stay empty when it is unknown.
+`certificate_count` counts distinct `(source, certificate_id)` identities, so the
+same certificate seen in two collections is one certificate, not two.
 
 ---
 
@@ -185,7 +188,7 @@ phishing-domain-detection/
 │   ├── similarity.py        # Step 3: exact upper-triangle name scoring
 │   ├── clustering.py        # Step 4: connected-component clustering
 │   ├── base_domain.py       # Step 5: representative domain per cluster
-│   ├── detect_new.py        # Step 6: flag lookalike new domains
+│   ├── detect_new.py        # Step 6: flag lookalike candidate domains
 │   ├── lifecycle.py         # Derived CT/system hostname lifecycle report
 │   ├── pipeline.py          # Orchestrator running steps 1-6
 │   └── __main__.py          # `python -m phishing_domain_detection`
@@ -203,7 +206,7 @@ phishing-domain-detection/
 make test          # or: python -m pytest
 ```
 
-The suite (763 tests) covers every stage — extraction, counting, similarity,
+The suite (840 tests) covers every stage — extraction, counting, similarity,
 clustering, base selection, detection, the additive observation schema, retention,
 the lifecycle report and the end-to-end pipeline — with small synthetic inputs, so
 no network access or large dataset is required. The similarity tests check the
@@ -253,7 +256,7 @@ blocking) are documented in [`docs/performance.md`](docs/performance.md).
 
 Every input this tool touches is untrusted: the CT dump is scraped from a third
 party, and the intermediate CSVs are ordinary inputs to the next stage, so a
-hand-edited or synced file is untrusted too. Two rules hold throughout:
+hand-edited or synced file is untrusted too. These rules hold throughout:
 
 - **Readers validate.** Full hostnames go through `hostname.normalize`, single
   labels through `hostname.normalize_label`, and a bad cell is a hard error
@@ -269,6 +272,18 @@ hand-edited or synced file is untrusted too. Two rules hold throughout:
 - **Errors stay bounded.** Reader errors quote the offending value with
   `cli.short_repr`, capped at 80 characters, so one huge or control-character
   packed cell cannot flood the terminal or forge log lines.
+- **Inputs are bounded.** Whole-file readers (the CT dump, the observation
+  tables and the candidate list) check `cli.MAX_INPUT_BYTES` (512 MiB) from
+  `stat` before allocating and from the actual bytes read afterwards, and raise
+  a `PipelineError` instead of exhausting memory. The oversized file is never
+  silently truncated, so a partial dump cannot be mistaken for complete
+  evidence. The raw domain list is streamed line by line rather than slurped.
+- **Concurrent appends are serialized.** Merging a collection into the
+  observation tables takes an exclusive, non-blocking advisory lock on
+  `<certificates>.lock`. A second pipeline or enrichment run that holds the lock
+  fails with an actionable `PipelineError` instead of interleaving a
+  read-merge-write and silently dropping one run's evidence. The empty lock file
+  is left in place; the lock lives on the descriptor, not the file contents.
 
 Step 3 also refuses to hold more than `MAX_PAIRS` (1M) pairs and fails loudly if
 it would, before appending an overflowing band. The work is quadratic by nature,
@@ -279,7 +294,7 @@ that.
 
 ## ⚠️ Limitations & Next Steps
 
-* Step 3 is still **O(n²)** in the number of names. The upper-triangle change
+* Step 3 is still **O(n²)** in the number of names. A separate `MAX_NAMES` ceiling (100,000) refuses an input whose live band matrix would exceed roughly 205 MiB, before `cdist` allocates it. The upper-triangle change
   roughly halves the scored cells, but the asymptotics are unchanged; corpora
   in the millions would need exact blocking or an approximate candidate
   generator with measured recall, not just a faster score matrix. See
