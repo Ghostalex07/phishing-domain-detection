@@ -56,7 +56,11 @@ def read_bytes_limited(path: Path, *, field: str) -> bytes:
             larger than :data:`MAX_INPUT_BYTES`, before or after reading it.
     """
     _reject_oversized(path, path.stat().st_size, field)
-    data = path.read_bytes()
+    with path.open("rb") as fh:
+        # Read at most one byte past the ceiling so a file that grew after
+        # ``stat`` cannot force an unbounded allocation; the length check below
+        # still rejects it.
+        data = fh.read(MAX_INPUT_BYTES + 1)
     _reject_oversized(path, len(data), field)
     return data
 

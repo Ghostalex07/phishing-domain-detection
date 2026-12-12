@@ -169,6 +169,25 @@ observation_count, collection_count`. CT bounds come only from `entry_timestamp`
 `certificate_count` counts distinct `(source, certificate_id)` identities, so the
 same certificate seen in two collections is one certificate, not two.
 
+`pipeline_state.json` is generated runtime state (Git-ignored), not a dataset. It
+records the run identity and how far the last run got:
+
+| Field | Meaning |
+| :--- | :--- |
+| `schema_version` | Manifest layout version |
+| `input_sha256` | SHA-256 of the exact crt.sh input bytes |
+| `pair_threshold`, `detect_threshold`, `collected_at` | Configuration used for the run |
+| `status` | `running`, `complete` or `failed` |
+| `steps` | Ordered steps 1-6, each `pending`, `ok` or `failed` |
+| `steps[].outputs` | `filename` and `sha256` of every output that existed when the step finished |
+
+The manifest is written atomically and updated after every step, so a crash or
+`Ctrl-C` leaves `status=failed` with the completed prefix marked `ok`. A failed
+run **never deletes or truncates** earlier outputs; consumers must read the
+manifest and reject downstream files that are missing from the completed prefix
+or whose hash does not match. The manifest contains no wall-clock timestamp and
+no absolute paths, so two identical runs produce byte-identical manifests.
+
 ---
 
 ## 📂 Repository Structure
@@ -190,7 +209,7 @@ phishing-domain-detection/
 │   ├── base_domain.py       # Step 5: representative domain per cluster
 │   ├── detect_new.py        # Step 6: flag lookalike candidate domains
 │   ├── lifecycle.py         # Derived CT/system hostname lifecycle report
-│   ├── pipeline.py          # Orchestrator running steps 1-6
+│   ├── pipeline.py          # Orchestrator for steps 1-6 and their run-state manifest
 │   └── __main__.py          # `python -m phishing_domain_detection`
 ├── tests/                   # Unit tests (pytest)
 ├── Makefile                 # Convenience targets (install, test, pipeline, lifecycle)
@@ -206,10 +225,10 @@ phishing-domain-detection/
 make test          # or: python -m pytest
 ```
 
-The suite (840 tests) covers every stage — extraction, counting, similarity,
+The suite (846 tests) covers every stage — extraction, counting, similarity,
 clustering, base selection, detection, the additive observation schema, retention,
-the lifecycle report and the end-to-end pipeline — with small synthetic inputs, so
-no network access or large dataset is required. The similarity tests check the
+the lifecycle report, the run-state manifest and the end-to-end pipeline — with
+small synthetic inputs, so no network access or large dataset is required. The similarity tests check the
 batched scorer against a brute-force reference implementation, which is what keeps
 the upper-triangle optimisation honest. The observation tests verify deterministic
 collection IDs, timestamp semantics, strict readers, idempotent append/retention and
@@ -284,6 +303,10 @@ hand-edited or synced file is untrusted too. These rules hold throughout:
   fails with an actionable `PipelineError` instead of interleaving a
   read-merge-write and silently dropping one run's evidence. The empty lock file
   is left in place; the lock lives on the descriptor, not the file contents.
+- **Run state is explicit and non-destructive.** `pipeline_state.json` marks
+  each stage `ok`/`failed` and hashes its outputs. A failed run is reported, not
+  papered over: no output is deleted or truncated, so a consumer must check the
+  manifest status instead of assuming the files in `data/` are current.
 
 Step 3 also refuses to hold more than `MAX_PAIRS` (1M) pairs and fails loudly if
 it would, before appending an overflowing band. The work is quadratic by nature,

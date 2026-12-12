@@ -28,3 +28,7 @@ Thumbs.db
 *.pdf
 # Advisory lock file used while merging observation collections.
 data/*.lock
+
+# Generated runtime state: records how far the last pipeline run got. It is
+# machine-local bookkeeping, not a dataset, and must never be committed.
+data/pipeline_state.json

@@ -1,6 +1,6 @@
 import pytest
 
-from phishing_domain_detection import base_domain, detect_new
+from phishing_domain_detection import base_domain, cli, detect_new
 
 FORMULA_LINES = [
     "=1+1.com",
@@ -120,6 +120,14 @@ def test_load_new_domains_normalizes_case_and_trailing_dots(tmp_path):
     path = tmp_path / "new_domains.txt"
     path.write_text("  ABSBOK.COM.  \n")
     assert detect_new.load_new_domains(path) == [("absbok.com", "absbok")]
+
+
+def test_load_new_domains_rejects_an_oversized_candidate_list(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "MAX_INPUT_BYTES", 8)
+    path = tmp_path / "new_domains.txt"
+    path.write_text("absbok.com\n", encoding="utf-8")
+    with pytest.raises(cli.PipelineError, match="8-byte input limit"):
+        detect_new.load_new_domains(path)
 
 
 @pytest.mark.parametrize("line", FORMULA_LINES)

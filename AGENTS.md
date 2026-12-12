@@ -689,10 +689,11 @@ Do not invent dates, test results or completed work. If the environment date is 
   credentials and terms; independent offline work can continue on documentation and tests.
   Phase 7+ needs similar external approvals or a labelled dataset.
 - No later roadmap phase is implemented merely because it is described here.
-- Post-audit hardening (security review): M4 bounded whole-file reads and M6 concurrent
-  observation-append lock are DONE; M5 stale downstream outputs after a failed stage remains
-  DESIGN ONLY; symlink-safe output handling and invalid-UTF-8 policy remain pending.
-- Verified baseline (2026-12-12): 840 tests pass; `ruff` clean; `mypy` strict clean (14 files);
+- Post-audit hardening (security review): M4 bounded whole-file reads, M6 concurrent
+  observation-append lock and M5 Option A (non-destructive `pipeline_state.json` run-state
+  manifest) are DONE. M5 does not delete stale outputs; consumers must check the manifest.
+  Symlink-safe output handling and invalid-UTF-8 policy remain pending.
+- Verified baseline (2026-12-12): 846 tests pass; `ruff` clean; `mypy` strict clean (14 files);
   bundled pipeline writes six legacy outputs plus 2,864 certificates and 5,211 observations
   from 3,009 names (4,525,536 candidate pairs), selects 47 candidate bases and flags 4 suspects
   in ~0.5 s on a fresh data directory. A rerun that validates/merges the existing observation
@@ -838,6 +839,39 @@ Do not invent dates, test results or completed work. If the environment date is 
   following, and lossy invalid-UTF-8 replacement. These are documented as pending, not hidden.
   Test count 825; ruff and mypy (14 files) clean. No commit or push performed.
 
+- 2026-12-12 — Post-audit hardening: M4 bounded reads and M6 concurrent append lock DONE.
+  `cli.MAX_INPUT_BYTES = 512 * 1024 * 1024` plus `read_bytes_limited(path, *, field)` /
+  `read_text_limited(path, *, field)` check `stat().st_size` before allocating and the actual read
+  length afterwards, raising a `PipelineError` naming the path, field and limit; oversized input is
+  never truncated. They are now used by `extract_domains.load_records`, `read_observation_tables`
+  and `main`, `pipeline.run_pipeline`, `observations.collection_id_from_path` and
+  `detect_new.load_new_domains`; `preprocess.main` streams the raw list line by line (its parameter
+  is `Iterable[str]`). `observations.persist_observation_tables` holds an exclusive, non-blocking
+  `fcntl.flock` on `<certificates>.lock` for both `append` and `replace`, turning contention into a
+  `PipelineError` and leaving an empty lock file that the descriptor, not the contents, locks;
+  non-POSIX platforms degrade to no lock. `.gitignore` covers `data/*.lock`. Added unit tests for
+  the limit before/after read, at-limit acceptance, oversized JSON/observation/collection input,
+  no partial output, lock contention for both modes and a clean append after release. Test count
+  841; ruff clean; mypy strict clean (14 files); bundled pipeline unchanged at 3,022 domains, 2,864
+  certificates, 5,211 observations, 4,525,536 candidate pairs, 47 candidate bases and 4 suspect
+  candidate domains in ~0.8 s. No commit or push performed.
+
+- 2026-12-12 — M5 Option A DONE (non-destructive pipeline run-state manifest). `pipeline.py`
+  owns `DEFAULT_STATE = "pipeline_state.json"`, `STATE_SCHEMA_VERSION = 1` and a deterministic
+  manifest containing `schema_version`, `input_sha256` (exact crt.sh bytes), both thresholds,
+  `collected_at`, overall `running`/`complete`/`failed` status, and ordered steps 1-6 with
+  `pending`/`ok`/`failed` plus `filename`/`sha256` for every output that exists. It is written
+  atomically through `cli.atomic_text_writer` at start, after each successful step and on failure;
+  output hashing streams in 1 MiB chunks (`hashlib.file_digest` is 3.11+). No wall-clock value,
+  mtime or absolute path is recorded, so identical runs produce byte-identical manifests.
+  `run_pipeline` still writes the same six legacy outputs and two observation tables; a failed run
+  never deletes or truncates earlier files, and `TOTAL_STEPS` and output contracts are unchanged.
+  `.gitignore` covers `data/pipeline_state.json` as runtime state. Added five offline tests:
+  complete run hashes match files, pre-step manifest is `running`/all-pending, injected step-3
+  failure marks steps 1-2 `ok`/step 3 `failed` and preserves stale downstream files, two identical
+  runs are byte-identical, and the module source contains no `datetime`/mtime use. Test count 846;
+  ruff clean; mypy strict clean (14 files); bundled pipeline outputs unchanged. No commit or push.
+
 ### Decision log
 
 Record material decisions in this format:
@@ -957,6 +991,35 @@ Record material decisions in this format:
   unverified/unknown labels must not be converted into negatives or malicious verdicts. The
   evaluator reports undefined metrics as `None` and excludes unlabelled predictions from the
   confusion matrix. Synthetic fixtures are permitted only as harness tests, never as real efficacy.
+- `DEC-2026-12-12-016`: Bound every whole-file read at `cli.MAX_INPUT_BYTES` (512 MiB) and stream
+  the raw domain list. Context: the CT dump, candidate list and collection hashing all read the
+  entire file into memory, so a hostile or accidental multi-gigabyte input could exhaust memory or
+  force a partial decode. Alternatives: no limit (the original risk), a tiny limit (would reject
+  real CT exports), or streaming JSON (a large parser change with its own failure modes). Rationale:
+  a generous byte ceiling with a two-point check (`stat` before, actual length after) is exact,
+  offline and preserves byte-identical output while failing as one actionable `PipelineError`.
+  Consequences: `read_bytes_limited`/`read_text_limited` are the only whole-file readers; callers
+  that must exceed the ceiling would need a real streaming design, and oversized input never
+  truncates or writes partial evidence.
+- `DEC-2026-12-12-017`: Serialize observation append/merge with a non-blocking `fcntl.flock` on
+  `<certificates>.lock`. Context: two concurrent append runs could each read the same existing
+  tables, merge only their own rows and let the last writer drop the other's evidence. Alternatives:
+  no lock (data loss), a blocking lock (a hung run), a `threading.Lock` (does not span processes),
+  or writing a separate table per run (breaks the merge model). Rationale: an advisory file lock is
+  POSIX-native, needs no dependency and is released automatically when the descriptor closes.
+  Consequences: `replace` is protected too, contention is one `PipelineError` naming the lock, the
+  empty lock file is intentionally retained (deleting it would race a process that already opened
+  it), and non-POSIX platforms fall back to no lock rather than crashing.
+- `DEC-2026-12-12-018`: Detect stale downstream outputs with a manifest (M5 Option A) instead of
+  deleting or invalidating earlier files. Context: a failed step leaves previous outputs from later
+  stages in place, so a reader could see a mix of new and old files. Alternatives: delete downstream
+  outputs on failure (destroys evidence and user data), move them aside (surprising, still
+  destructive), or do nothing (the original ambiguity). Rationale: an atomically written manifest
+  with completed steps and output hashes makes staleness explicit and reversible without touching
+  any dataset. Consequences: `run_pipeline` writes `data/pipeline_state.json` (Git-ignored runtime
+  state) with `status`/`steps[].status`/`sha256`; consumers must check it before trusting files, a
+  failed run remains visibly failed until a later successful run rewrites it, and `TOTAL_STEPS` and
+  all six legacy output contracts are unchanged.
 
 ## 14. Session handoff protocol
 
