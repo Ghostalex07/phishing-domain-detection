@@ -83,6 +83,26 @@ def test_order_follows_the_input():
     assert similarity.find_similar_pairs(names, 0.8) == [("abcdx", "abcde", 0.8)]
 
 
+def test_only_the_upper_triangle_is_scored(monkeypatch):
+    """Later bands must not rescore the lower-left half of the matrix.
+
+    This is a performance regression guard: the brute-force equality tests
+    prove correctness, and this one proves the work is actually halved.
+    """
+    calls = []
+    real_cdist = similarity.process.cdist
+
+    def spy(queries, choices, **kwargs):
+        calls.append((len(queries), len(choices)))
+        return real_cdist(queries, choices, **kwargs)
+
+    monkeypatch.setattr(similarity.process, "cdist", spy)
+    block = similarity.BLOCK_SIZE
+    names = [f"name{index:05d}" for index in range(block + 1)]
+    assert similarity.find_similar_pairs(names, 1.0) == []
+    assert calls == [(block, block + 1), (1, 1)]
+
+
 def test_save_and_load_pairs_round_trip(tmp_path):
     path = tmp_path / "similar_pairs.csv"
     pairs = [("a", "b", 0.9), ("c", "d", 0.8)]

@@ -23,7 +23,9 @@ FORMULA_PREFIXES = ("=", "+", "-", "@")
 
 #: Every file a pipeline run produces, listed explicitly rather than globbed so
 #: that a stage which silently stops writing its output is itself noticed.
-OUTPUT_FILES = (
+#: The first six are the original similarity outputs; the last two are the
+#: additive Phase 5 observation tables.
+LEGACY_OUTPUT_FILES = (
     "domains_raw.txt",
     "domains_clean.csv",
     "similar_pairs.csv",
@@ -31,6 +33,11 @@ OUTPUT_FILES = (
     "base_domains.csv",
     "suspect_domains.csv",
 )
+OBSERVATION_OUTPUT_FILES = (
+    "certificates.csv",
+    "observations.csv",
+)
+OUTPUT_FILES = LEGACY_OUTPUT_FILES + OBSERVATION_OUTPUT_FILES
 
 #: clusters.txt is written and read by :mod:`clustering`, but re-declared here on
 #: purpose: an independent grammar catches a writer that stopped matching its own

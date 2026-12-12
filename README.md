@@ -20,10 +20,10 @@ Phishing campaigns frequently rely on **typosquatting** — registering lookalik
 2. **Preprocess** the domains into normalized, countable "names".
 3. **Score** every pair of names with a **normalized edit-distance** ratio.
 4. **Cluster** similar names with graph **connected components**.
-5. **Select** the most likely legitimate "base domain" per cluster.
-6. **Monitor** lists of new registrations and flag high-similarity matches.
+5. **Select** a representative *candidate* domain per cluster.
+6. **Monitor** lists of new registrations and flag high-similarity or substring matches, recording the rule and threshold that flagged each one.
 
-It is designed to be *explainable*: every suspicion is backed by a concrete base domain and a similarity score, not an opaque black box.
+It is designed to be *explainable*: every suspicion carries a concrete matched base, a similarity score, the rule that fired and the threshold in force. None of those is a probability or a verdict.
 
 ---
 
@@ -45,8 +45,10 @@ make install-dev          # or: pip install -e ".[dev]"
 make pipeline             # or: phishing-pipeline
 ```
 
-The pipeline reads from and writes to `data/`, producing everything from
-`domains_raw.txt` up to the final `suspect_domains.csv` report.
+The pipeline reads from and writes to `data/`, producing the six detection
+outputs plus the additive `certificates.csv` and `observations.csv` tables. The
+separate `make lifecycle` command derives `hostname_lifecycle.csv` from those
+tables.
 
 ---
 
@@ -57,19 +59,30 @@ Run any of them with `--help` for the full list of options.
 
 | Command | What it does | Default input | Default output |
 | :--- | :--- | :--- | :--- |
-| `phishing-extract` | Parse a crt.sh JSON dump into unique domains | `crtsh_raw.json` | `domains_raw.txt` |
+| `phishing-extract` | Parse a crt.sh dump; write domains and observation tables | `crtsh_raw.json` | `domains_raw.txt`, `certificates.csv`, `observations.csv` |
 | `phishing-preprocess` | Normalize domains and count primary labels | `domains_raw.txt` | `domains_clean.csv` |
 | `phishing-similarity` | Find pairs above a name-similarity threshold | `domains_clean.csv` | `similar_pairs.csv` |
 | `phishing-cluster` | Group pairs into clusters (connected components) | `similar_pairs.csv` | `clusters.txt` |
 | `phishing-base` | Pick a representative base domain per cluster | `clusters.txt` + `domains_clean.csv` | `base_domains.csv` |
 | `phishing-detect` | Flag new registrations that resemble a base | `base_domains.csv` + `new_domains.txt` | `suspect_domains.csv` |
-| `phishing-pipeline` | Execute all the steps above in one shot | — | — |
+| `phishing-lifecycle` | Derive CT/system hostname bounds from the observation tables | `certificates.csv` + `observations.csv` | `hostname_lifecycle.csv` |
+| `phishing-pipeline` | Execute steps 1-6 in one shot | — | — |
 
 Example — a single step with a custom threshold and output path:
 
 ```bash
 phishing-similarity --threshold 0.85 --output /tmp/pairs.csv
 ```
+
+`phishing-extract` and `phishing-pipeline` accept an explicit
+`--collected-at 2026-12-12T10:00:00Z`; omit it when the dump has no trustworthy
+collection time. The bundled dump intentionally leaves it empty.
+
+Observation persistence is append-only by default and idempotent for the same
+collection. `--observations-mode replace` discards older collections;
+`--retain-collections N` keeps the newest N timestamped collections (`0`, the
+default, keeps all). Retention refuses to order or prune collections whose
+`collected_at` is unknown.
 
 All tools accept `--data-dir <path>` to point at a different dataset directory and
 `-v` for debug logging.
@@ -88,12 +101,70 @@ Lower thresholds capture more candidates (with more false positives); higher thr
 The system cleanly surfaces common typosquatting patterns from a small list of
 new registrations:
 
-| New Domain | Matched Base | Similarity |
-| :--- | :--- | :--- |
-| `absbok.com` | `absbook` | **0.92** |
-| `addax-tactical.net` | `addaxtactical` | **0.96** |
-| `ramarketing-secure.org` | `ramarketing` | **0.76** |
-| `ad-digital-login.com` | `ad-digital` | **0.77** |
+| New Domain | Matched Base | Similarity | Method | Threshold |
+| :--- | :--- | :--- | :--- | :--- |
+| `absbok.com` | `absbook` | **0.92** | `edit_similarity` | 0.75 |
+| `addax-tactical.net` | `addaxtactical` | **0.96** | `edit_similarity` | 0.75 |
+| `ramarketing-secure.org` | `ramarketing` | **0.76** | `edit_similarity` | 0.75 |
+| `ad-digital-login.com` | `ad-digital` | **0.77** | `edit_similarity` | 0.75 |
+
+A row flagged only by the substring rule has `method=substring_match` and a
+similarity that may be below the threshold; that is intentional, and the method
+column is what makes it auditable. A high score is a lexical observation, not
+evidence that the domain is malicious.
+
+### Output schemas
+
+`base_domains.csv` records why each representative was chosen:
+
+| Column | Meaning |
+| :--- | :--- |
+| `cluster_id` | 1-based cluster number from `clusters.txt` |
+| `base_domain` | Selected representative label |
+| `members` | Cluster members, joined with `\|` |
+| `cluster_size` | Number of members (large values hint at chaining) |
+| `selection_reason` | `shortest_name`, `shortest_name+frequency` or `shortest_name+frequency+alphabetical` |
+| `reference_status` | Always `candidate` for automatic selection; not a verified brand |
+
+`suspect_domains.csv` records the rule behind every row:
+
+| Column | Meaning |
+| :--- | :--- |
+| `new_domain` | Normalized full hostname |
+| `matched_base` | Candidate base it was compared against |
+| `similarity` | Indel normalized similarity, `0.0`–`1.0` |
+| `method` | `edit_similarity` or `substring_match` |
+| `threshold` | Detection threshold in force for that run |
+
+Both schemas are additive: the first three columns of `suspect_domains.csv` and
+the first three of `base_domains.csv` are unchanged from earlier releases.
+
+`certificates.csv` and `observations.csv` preserve CT evidence without changing
+the six detection outputs:
+
+| `certificates.csv` column | Meaning |
+| :--- | :--- |
+| `collection_id` | SHA-256 of the exact input bytes plus optional `collected_at` |
+| `certificate_id` | crt.sh `id`; joins to `observations.csv` |
+| `common_name` | Source CN metadata; never used as a hostname |
+| `issuer_ca_id`, `issuer_name` | Source issuer fields, empty if absent |
+| `not_before`, `not_after` | Validity bounds, preserved as source text |
+| `entry_timestamp` | CT log acceptance time, not issuance or collection |
+| `source` | `crt.sh` |
+| `collected_at` | Explicit system collection time, empty when unknown |
+
+| `observations.csv` column | Meaning |
+| :--- | :--- |
+| `collection_id`, `certificate_id` | Composite key joining to the certificate |
+| `hostname_raw` | Original accepted SAN line, preserving case/wildcard |
+| `hostname_normalized` | Canonical ASCII/punycode hostname |
+| `registrable_domain` | eTLD+1 from the bundled PSL |
+
+`hostname_lifecycle.csv` is derived by `phishing-lifecycle`:
+`hostname_normalized, registrable_domain, ct_first_entry, ct_last_entry,
+certificate_count, issuer_count, system_first_observed, system_last_observed,
+observation_count`. CT bounds come only from `entry_timestamp`; `system_*`
+bounds come only from `collected_at` and stay empty when it is unknown.
 
 ---
 
@@ -103,20 +174,23 @@ new registrations:
 phishing-domain-detection/
 ├── .github/workflows/       # CI: lint, typecheck, unit tests, full pipeline
 ├── data/                    # Input CT logs and every intermediate/result file
-├── docs/                    # Project documentation (PDF thesis, etc.)
+├── benchmarks/              # Reproducible scaling benchmark and raw results
+├── docs/                    # Project documentation (performance, temporal model)
 ├── src/phishing_domain_detection/
 │   ├── cli.py               # Shared CLI helpers (logging, data dir, paths)
 │   ├── hostname.py          # Host normalization and registrable-domain logic
-│   ├── extract_domains.py   # Step 1: crt.sh JSON -> domains
+│   ├── extract_domains.py   # Step 1: crt.sh JSON -> domains + observation tables
+│   ├── observations.py      # Additive certificate/hostname observation tables
 │   ├── preprocess.py        # Step 2: domains -> normalized names
-│   ├── similarity.py        # Step 3: batched pairwise name scoring
+│   ├── similarity.py        # Step 3: exact upper-triangle name scoring
 │   ├── clustering.py        # Step 4: connected-component clustering
 │   ├── base_domain.py       # Step 5: representative domain per cluster
 │   ├── detect_new.py        # Step 6: flag lookalike new domains
+│   ├── lifecycle.py         # Derived CT/system hostname lifecycle report
 │   ├── pipeline.py          # Orchestrator running steps 1-6
 │   └── __main__.py          # `python -m phishing_domain_detection`
 ├── tests/                   # Unit tests (pytest)
-├── Makefile                 # Convenience targets (install, test, pipeline)
+├── Makefile                 # Convenience targets (install, test, pipeline, lifecycle)
 ├── pyproject.toml           # Packaging, dependencies & console scripts
 └── requirements.txt         # Runtime dependencies (mirrors pyproject)
 ```
@@ -129,11 +203,14 @@ phishing-domain-detection/
 make test          # or: python -m pytest
 ```
 
-The suite (664 tests) covers every stage — extraction, counting, similarity,
-clustering, base selection, detection and the end-to-end pipeline — with small
-synthetic inputs, so no network access or large dataset is required. The
-similarity tests check the batched scorer against a brute-force reference
-implementation, which is what keeps the blocking optimisation honest.
+The suite (763 tests) covers every stage — extraction, counting, similarity,
+clustering, base selection, detection, the additive observation schema, retention,
+the lifecycle report and the end-to-end pipeline — with small synthetic inputs, so
+no network access or large dataset is required. The similarity tests check the
+batched scorer against a brute-force reference implementation, which is what keeps
+the upper-triangle optimisation honest. The observation tests verify deterministic
+collection IDs, timestamp semantics, strict readers, idempotent append/retention and
+byte-identical preservation of the six detection outputs.
 
 ---
 
@@ -142,6 +219,8 @@ implementation, which is what keeps the blocking optimisation honest.
 * **Python 3.10+**
 * **rapidfuzz** — `Indel` similarity plus `process.cdist` for vectorised scoring
 * **numpy** — score matrices, processed in fixed-size bands
+* **idna** — IDNA2008/UTS #46 conversion of internationalized names to punycode
+* **publicsuffixlist** — an offline Public Suffix List snapshot bundled with the package
 * **Graph theory (BFS / connected components)** — cluster formation
 * **Plain JSON/CSV** — no database or server required
 
@@ -149,16 +228,24 @@ implementation, which is what keeps the blocking optimisation honest.
 
 ## ⚡ Performance
 
-Step 3 is the only quadratic stage, so it gets the attention. The 4.5M pairs in
-the bundled dataset are scored in batches of 256 rows with `process.cdist`,
-which avoids materialising the full matrix:
+Step 3 is the only quadratic stage, so it gets the attention. It scores the
+upper triangle of the name matrix in batches of 256 rows with `process.cdist`,
+so the duplicate lower-left half is never computed and the diagonal is discarded
+by the mask:
 
-| Implementation | Time on 4.5M pairs |
-| :--- | :--- |
-| One pair at a time | ~3.6 s |
-| Batched `process.cdist` | ~0.14 s |
+| Implementation | Scored cells on 3,000 names | Similarity time |
+| :--- | ---: | ---: |
+| Full `n × n` matrix | 9,000,000 | ~0.13 s |
+| Upper triangle (current) | 4,877,376 | ~0.07 s |
 
-The whole pipeline runs end to end in **~0.15 s** on the bundled dataset.
+The whole pipeline runs end to end in **~0.5 s** on a fresh data directory with
+the bundled 3,009 names, including observation extraction and loading the bundled
+Public Suffix List. A rerun that validates and merges the existing observation
+tables takes about **1.3 s**; the extra time buys idempotence and strict reader
+checks. The upper-triangle change is exact: matches, scores and output order are
+identical to the brute-force reference. Larger inputs, stage breakdowns, the
+`MAX_PAIRS` probe, and the optimisations that were rejected (including approximate
+blocking) are documented in [`docs/performance.md`](docs/performance.md).
 
 ---
 
@@ -170,36 +257,68 @@ hand-edited or synced file is untrusted too. Two rules hold throughout:
 
 - **Readers validate.** Full hostnames go through `hostname.normalize`, single
   labels through `hostname.normalize_label`, and a bad cell is a hard error
-  rather than a skipped row. That is what stops a formula-shaped domain in
-  `base_domains.csv` from being carried into the report.
-- **Writers escape.** All six outputs additionally run `hostname.safe_cell`, so
-  no cell can start with `=`, `+`, `-` or `@` — the prefixes a spreadsheet would
+  rather than a skipped row. Validation includes DNS label/total length limits,
+  IDNA validity, punycode round-tripping and a plausible TLD. That is what stops
+  a formula-shaped domain in `base_domains.csv` from being carried into the
+  report.
+- **Writers escape.** Every generated output runs `hostname.safe_cell`, so no
+  cell can start with `=`, `+`, `-` or `@` — the prefixes a spreadsheet would
   evaluate as a formula — and no cell can inject a new record into
-  `clusters.txt` with an embedded newline.
+  `clusters.txt` with an embedded newline. Certificate metadata is escaped too;
+  observation readers reject a cell that is not already inert.
+- **Errors stay bounded.** Reader errors quote the offending value with
+  `cli.short_repr`, capped at 80 characters, so one huge or control-character
+  packed cell cannot flood the terminal or forge log lines.
 
 Step 3 also refuses to hold more than `MAX_PAIRS` (1M) pairs and fails loudly if
-it would. The work is quadratic by nature, and an attacker registering typo
-variants against one brand controls exactly that.
+it would, before appending an overflowing band. The work is quadratic by nature,
+and an attacker registering typo variants against one brand controls exactly
+that.
 
 ---
 
 ## ⚠️ Limitations & Next Steps
 
-* Step 3 is still **O(n²)** in the number of names. Batching made it ~28x
-  faster, but the asymptotics are unchanged; corpora in the millions would need
-  real blocking (LSH, prefix indexing) rather than wider score matrices.
-* Registrable domains use a small built-in list of multi-label public suffixes
-  (`com.au`, `co.uk`, `com.cn`, …). Exotic suffixes are not covered and fall
-  back to last-two-labels; `tldextract` with the full Public Suffix List would
-  be more complete at the cost of a runtime dependency.
+* Step 3 is still **O(n²)** in the number of names. The upper-triangle change
+  roughly halves the scored cells, but the asymptotics are unchanged; corpora
+  in the millions would need exact blocking or an approximate candidate
+  generator with measured recall, not just a faster score matrix. See
+  [`docs/performance.md`](docs/performance.md).
+* Registrable domains are resolved with the bundled **Public Suffix List**, so
+  multi-label, wildcard and private suffixes (`com.ar`, `ide.kyoto.jp`,
+  `github.io`) are handled offline. Two caveats remain: the list is a snapshot
+  rather than a live update, and a small curated table intentionally overrides
+  it for suffixes such as `sch.uk`, where the PSL wildcard would otherwise make
+  each school its own public suffix. Update the dependency to refresh the list.
+* Internationalized names are converted with **IDNA2008 + UTS #46** and analysed
+  in punycode form. Two names that are visually confusable in Unicode are not
+  compared as Unicode: the pipeline compares their ASCII forms. Confusable
+  analysis is future work, not a current guarantee.
 * Base selection takes the **shortest** cluster member, which assumes the
-  legitimate domain is the shortest one. A cluster of all-squatted domains would
-  pick an arbitrary representative.
+  legitimate domain is the shortest one. The chosen name is written with
+  `reference_status=candidate` and a `selection_reason`; it is never treated as
+  a verified brand.
+* Clusters are **connected components**: a chain of pairwise links can join two
+  names that do not resemble each other directly. `cluster_size` exposes
+  suspiciously large clusters, but there is no weak-bridge or cohesion metric
+  yet.
 * Substring matches bypass the similarity threshold by design, so
   `suspect_domains.csv` can contain rows whose score is below `--detect-threshold`.
-  Filter on the score, not just on the presence of a row.
+  Filter on `method`, not just on the score or on the presence of a row.
 * Thresholds are best tuned against a labeled dataset of real phishing and
-  benign domains.
+  benign domains. The project does not yet ship or measure such a dataset, so
+  no precision/recall figures are claimed.
+* The bundled CT dump is a **one-day 2013 snapshot** with no collection
+  timestamp. The pipeline now preserves per-certificate and per-hostname
+  observations and can derive `hostname_lifecycle.csv`, but all bundled
+  `collected_at`/`system_*` values are empty. The project therefore does not claim
+  domain first-seen, registration time or certificate issuance time. The audit,
+  timestamp semantics and additive observation model are in
+  [`docs/temporal-intelligence.md`](docs/temporal-intelligence.md).
+* Repeated collections are **append-only by default** and can be bounded with
+  `--retain-collections N`; `replace` and `0` are explicit choices. Raw JSON dumps
+  are not retained by this tool, and retention refuses to prune collections whose
+  `collected_at` is unknown rather than guessing their order.
 
 ---
 

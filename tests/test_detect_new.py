@@ -14,14 +14,34 @@ FORMULA_LINES = [
 
 def test_flags_lookalike_domains():
     suspects = detect_new.find_suspects([("absbok.com", "absbok")], ["absbook"], threshold=0.75)
-    assert suspects == [("absbok.com", "absbook", 0.92)]
+    assert suspects == [
+        detect_new.Suspect("absbok.com", "absbook", 0.92, detect_new.METHOD_EDIT, 0.75)
+    ]
 
 
 def test_flags_substring_match():
     suspects = detect_new.find_suspects(
         [("login.example-secure.org", "example-secure")], ["example"], threshold=1.0
     )
-    assert any(base == "example" for _, base, _ in suspects)
+    assert any(suspect.matched_base == "example" for suspect in suspects)
+
+
+def test_reports_the_rule_that_flagged_the_domain():
+    edit = detect_new.find_suspects([("absbok.com", "absbok")], ["absbook"], threshold=0.75)[0]
+    assert (edit.method, edit.threshold) == (detect_new.METHOD_EDIT, 0.75)
+
+    substring = detect_new.find_suspects(
+        [("login.example-secure.org", "example-secure")], ["example"], threshold=1.0
+    )[0]
+    assert substring.method == detect_new.METHOD_SUBSTRING
+    assert substring.threshold == 1.0
+
+
+def test_edit_similarity_wins_when_both_rules_match():
+    suspects = detect_new.find_suspects(
+        [("absbook-login.com", "absbook-login")], ["absbook"], threshold=0.5
+    )
+    assert suspects[0].method == detect_new.METHOD_EDIT
 
 
 def test_low_threshold_keeps_clear_matches_only():
@@ -38,13 +58,13 @@ def test_does_not_report_a_domain_against_itself():
 def test_reports_each_domain_once_against_its_best_base():
     suspects = detect_new.find_suspects([("boook.com", "boook")], ["book", "boook2"])
     assert len(suspects) == 1
-    assert suspects[0][0] == "boook.com"
+    assert suspects[0].new_domain == "boook.com"
 
 
 def test_keeps_the_duplicate_free_order_of_the_input():
     new_domains = [("zzz-absbook.com", "zzz-absbook"), ("absbok.com", "absbok")]
     suspects = detect_new.find_suspects(new_domains, ["absbook"])
-    assert [domain for domain, _, _ in suspects] == ["zzz-absbook.com", "absbok.com"]
+    assert [suspect.new_domain for suspect in suspects] == ["zzz-absbook.com", "absbok.com"]
 
 
 @pytest.mark.parametrize("base", ["a", "ab", "abc"])
@@ -67,7 +87,8 @@ def test_reports_the_real_score_even_for_a_substring_match():
     suspects = detect_new.find_suspects(
         [("login.example-secure.org", "example-secure")], ["example"], threshold=1.0
     )
-    assert suspects[0][2] < 1.0
+    assert suspects[0].similarity < 1.0
+    assert suspects[0].method == detect_new.METHOD_SUBSTRING
 
 
 def test_no_suspects_gives_an_empty_list():
@@ -105,14 +126,18 @@ def test_load_new_domains_rejects_formula_shaped_lines(tmp_path, line):
 def test_formula_injection_cannot_reach_the_report(tmp_path):
     """The whole point: no cell in the analyst-facing CSV may start with =+-@."""
     base_domain.save_base_domains(
-        tmp_path / "base_domains.csv", [("absbook", ["absbook", "absbok"])]
+        tmp_path / "base_domains.csv",
+        [base_domain.BaseDomain("absbook", ("absbook", "absbok"), "shortest_name")],
     )
     (tmp_path / "new_domains.txt").write_text("\n".join([*FORMULA_LINES, "absbok.com"]) + "\n")
 
     assert detect_new.main(["--data-dir", str(tmp_path)]) == 0
 
     report = (tmp_path / "suspect_domains.csv").read_text(encoding="utf-8")
-    assert report == "new_domain,matched_base,similarity\nabsbok.com,absbook,0.92\n"
+    assert report == (
+        "new_domain,matched_base,similarity,method,threshold\n"
+        "absbok.com,absbook,0.92,edit_similarity,0.75\n"
+    )
     for line in report.splitlines()[1:]:
         assert not line.startswith(("=", "+", "-", "@"))
 
@@ -129,9 +154,13 @@ def test_load_new_domains_warns_about_what_it_dropped(tmp_path, caplog):
 
 def test_save_suspects_round_trips_through_load_free_writing(tmp_path):
     path = tmp_path / "suspect_domains.csv"
-    detect_new.save_suspects(path, [("absbok.com", "absbook", 0.92)])
+    detect_new.save_suspects(
+        path,
+        [detect_new.Suspect("absbok.com", "absbook", 0.92, detect_new.METHOD_EDIT, 0.75)],
+    )
     assert path.read_text(encoding="utf-8") == (
-        "new_domain,matched_base,similarity\nabsbok.com,absbook,0.92\n"
+        "new_domain,matched_base,similarity,method,threshold\n"
+        "absbok.com,absbook,0.92,edit_similarity,0.75\n"
     )
 
 
@@ -140,7 +169,10 @@ def test_main_reports_a_missing_input(tmp_path):
 
 
 def test_main_rejects_an_out_of_range_threshold(tmp_path, capsys):
-    base_domain.save_base_domains(tmp_path / "base_domains.csv", [("absbook", ["absbook"])])
+    base_domain.save_base_domains(
+        tmp_path / "base_domains.csv",
+        [base_domain.BaseDomain("absbook", ("absbook",), "shortest_name")],
+    )
     (tmp_path / "new_domains.txt").write_text("absbok.com\n")
     assert detect_new.main(["--data-dir", str(tmp_path), "--threshold", "0"]) == 1
     assert "--threshold must be" in capsys.readouterr().err

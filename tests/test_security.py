@@ -24,10 +24,12 @@ from phishing_domain_detection import (
     clustering,
     detect_new,
     extract_domains,
+    lifecycle,
+    observations,
     preprocess,
     similarity,
 )
-from phishing_domain_detection.cli import PipelineError, raise_csv_field_limit
+from phishing_domain_detection.cli import PipelineError, raise_csv_field_limit, short_repr
 from phishing_domain_detection.hostname import safe_cell
 
 #: What a real log line looks like. A rejected input line that managed to break
@@ -107,16 +109,12 @@ CSV_READERS = {
 #: with universal newlines, so it becomes a record separator before any validator
 #: sees it; ``test_a_line_break_cannot_forge_a_cluster_record`` covers that case at
 #: the writer, which is the only place it can be caught.
-CLUSTER_MEMBER_PAYLOADS = [
-    payload for payload in LABEL_PAYLOADS if payload != "a\rb"
-]
+CLUSTER_MEMBER_PAYLOADS = [payload for payload in LABEL_PAYLOADS if payload != "a\rb"]
 
 #: A payload list for a cluster whose only member is hostile. A whitespace-only
 #: value collapses the record to ``Cluster 1:`` once stripped, which is not a
 #: record at all and is skipped rather than rejected.
-ONLY_MEMBER_PAYLOADS = [
-    payload for payload in CLUSTER_MEMBER_PAYLOADS if payload.strip()
-]
+ONLY_MEMBER_PAYLOADS = [payload for payload in CLUSTER_MEMBER_PAYLOADS if payload.strip()]
 
 
 def _csv_cell(value):
@@ -197,9 +195,7 @@ def test_parse_clusters_skips_a_record_with_no_member_at_all(tmp_path):
 def test_load_counts_rejects_a_tampered_domain_column(tmp_path, payload):
     """The name column is not a gate on the domain column; both are checked."""
     path = tmp_path / preprocess.DEFAULT_OUTPUT
-    path.write_text(
-        f"name,domain,count\nabsbook,{_csv_cell(payload)},1\n", encoding="utf-8"
-    )
+    path.write_text(f"name,domain,count\nabsbook,{_csv_cell(payload)},1\n", encoding="utf-8")
     with pytest.raises(PipelineError, match="bad domain"):
         preprocess.load_counts(path)
 
@@ -208,9 +204,7 @@ def test_load_counts_rejects_a_tampered_domain_column(tmp_path, payload):
 def test_load_pairs_rejects_a_tampered_name2_column(tmp_path, payload):
     """Both name columns are validated; the first one is not a gate on the second."""
     path = tmp_path / similarity.DEFAULT_OUTPUT
-    path.write_text(
-        f"name1,name2,similarity\nabsbook,{_csv_cell(payload)},0.9\n", encoding="utf-8"
-    )
+    path.write_text(f"name1,name2,similarity\nabsbook,{_csv_cell(payload)},0.9\n", encoding="utf-8")
     with pytest.raises(PipelineError, match="bad name"):
         similarity.load_pairs(path)
 
@@ -310,13 +304,19 @@ def test_parse_clusters_refuses_a_nul_byte_in_a_member(tmp_path):
 
 
 def test_a_nul_byte_becomes_one_readable_line_through_the_cli(tmp_path, capsys):
-    """csv.Error is turned into an exit code, not a stack trace."""
+    """A NUL is refused by the reader, which becomes a readable error line.
+
+    Which layer refuses it depends on the interpreter: older CPython's csv
+    module raises ``csv.Error`` on a NUL, while 3.12+ hands the field to the
+    stage validator, which rejects it as a bad name. Both are refusals and both
+    must reach the operator as one line, not a traceback.
+    """
     (tmp_path / similarity.DEFAULT_OUTPUT).write_bytes(
         b"name1,name2,similarity\ngoo\x00gle,absbook,0.9\n"
     )
     assert clustering.main(["--data-dir", str(tmp_path)]) == 1
     err = capsys.readouterr().err
-    assert "Malformed CSV" in err
+    assert "Malformed CSV" in err or "bad name" in err
     assert "Traceback" not in err
 
 
@@ -367,14 +367,18 @@ def test_write_clusters_neutralizes_a_hostile_member(tmp_path, value):
 @pytest.mark.parametrize("value", HOSTILE_VALUES, ids=repr)
 def test_save_base_domains_neutralizes_a_hostile_name(tmp_path, value):
     path = tmp_path / base_domain.DEFAULT_OUTPUT
-    base_domain.save_base_domains(path, [(value, [value, "absbook"])])
+    base_domain.save_base_domains(
+        path,
+        [base_domain.BaseDomain(value, (value, "absbook"), "shortest_name")],
+    )
     assert_output_invariant(path)
 
 
 @pytest.mark.parametrize("value", HOSTILE_VALUES, ids=repr)
 def test_save_suspects_neutralizes_a_hostile_domain(tmp_path, value):
     path = tmp_path / detect_new.DEFAULT_OUTPUT
-    detect_new.save_suspects(path, [(value, value, 0.9)])
+    suspect = detect_new.Suspect(value, value, 0.9, detect_new.METHOD_EDIT, 0.75)
+    detect_new.save_suspects(path, [suspect])
     assert_output_invariant(path)
 
 
@@ -448,9 +452,7 @@ def test_save_domains_sorts_and_dedupes_without_reordering_the_set(tmp_path):
     path = tmp_path / extract_domains.DEFAULT_OUTPUT
     extract_domains.save_domains(path, {"shop.com.au", "absbook.com", "casebook.com"})
 
-    assert path.read_text(encoding="utf-8") == (
-        "absbook.com\ncasebook.com\nshop.com.au\n"
-    )
+    assert path.read_text(encoding="utf-8") == ("absbook.com\ncasebook.com\nshop.com.au\n")
 
 
 def test_the_pipeline_never_reaches_save_domains_with_a_hostile_domain():
@@ -681,12 +683,12 @@ def test_the_rejected_line_is_shown_quoted(tmp_path, capsys):
 
 
 def test_short_repr_caps_its_output():
-    assert len(detect_new._short_repr("x" * 100_000)) == detect_new._REJECT_REPR_WIDTH
-    assert detect_new._short_repr("x" * 100_000).endswith("...")
+    assert len(short_repr("x" * 100_000)) == 80
+    assert short_repr("x" * 100_000).endswith("...")
 
 
 def test_short_repr_leaves_a_short_line_alone():
-    assert detect_new._short_repr("junk") == "'junk'"
+    assert short_repr("junk") == "'junk'"
 
 
 def test_a_healthy_run_warns_about_nothing(tmp_path, capsys):
@@ -709,7 +711,7 @@ STAGE_INPUTS = [
     pytest.param(
         extract_domains,
         extract_domains.DEFAULT_INPUT,
-        b'[{"name_value": "absbook.com"' + BAD_BYTE + b'}]',
+        b'[{"name_value": "absbook.com"' + BAD_BYTE + b"}]",
         id="extract_domains",
     ),
     pytest.param(
@@ -749,9 +751,7 @@ FAILING_STAGES = [
     row for row in STAGE_INPUTS if row.values[0] in (similarity, clustering, base_domain)
 ]
 #: The stages that scan bulk text, so a bad byte is one skipped line.
-SKIPPING_STAGES = [
-    row for row in STAGE_INPUTS if row.values[0] in (preprocess, detect_new)
-]
+SKIPPING_STAGES = [row for row in STAGE_INPUTS if row.values[0] in (preprocess, detect_new)]
 
 
 def _run_stage(tmp_path, module, filename, payload):
@@ -804,12 +804,15 @@ def test_a_bad_byte_never_reaches_an_output_cell(tmp_path, capsys):
 
 def test_a_bad_byte_in_the_ct_dump_is_a_readable_error(tmp_path, capsys):
     """JSON has no room for a replacement character; the stage says so in one line."""
-    assert _run_stage(
-        tmp_path,
-        extract_domains,
-        extract_domains.DEFAULT_INPUT,
-        b'[{"name_value": "absbook.com"' + BAD_BYTE + b'}]',
-    ) == 1
+    assert (
+        _run_stage(
+            tmp_path,
+            extract_domains,
+            extract_domains.DEFAULT_INPUT,
+            b'[{"name_value": "absbook.com"' + BAD_BYTE + b"}]",
+        )
+        == 1
+    )
     err = capsys.readouterr().err
     assert "invalid JSON" in err
     assert "Traceback" not in err
@@ -852,8 +855,14 @@ def test_raise_csv_field_limit_backs_off_when_the_limit_overflows(monkeypatch):
     assert real() > 131_072
 
 
-def test_a_field_larger_than_the_stdlib_default_can_be_read(tmp_path):
-    """The behaviour the helper exists for: one long cell, not a failed run."""
+def test_a_field_larger_than_the_stdlib_default_is_read_then_rejected(tmp_path):
+    """The helper lets the reader see a huge cell; validation then rejects it.
+
+    A 200k-character *label* is not a valid DNS name, but the point here is
+    that the size of the field is not what kills the run: without
+    :func:`raise_csv_field_limit` the csv module refuses the whole file, and
+    with it the stage reports a bounded validation error instead.
+    """
     original = csv.field_size_limit()
     long_label = "a" * 200_000
     path = tmp_path / preprocess.DEFAULT_OUTPUT
@@ -863,7 +872,39 @@ def test_a_field_larger_than_the_stdlib_default_can_be_read(tmp_path):
         with pytest.raises(csv.Error, match="field larger than field limit"):
             preprocess.load_counts(path)
         raise_csv_field_limit()
-        counts = preprocess.load_counts(path)
+        with pytest.raises(PipelineError, match="bad name"):
+            preprocess.load_counts(path)
     finally:
         csv.field_size_limit(original)
-    assert long_label in counts
+
+
+def test_certificate_reader_rejects_a_formula_in_metadata(tmp_path):
+    path = tmp_path / observations.DEFAULT_CERTIFICATES
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(observations.CERTIFICATE_FIELDS)
+        writer.writerow(
+            [observations.collection_id(b"x"), 1, "=cmd", 1, "CA", "", "", "", "crt.sh", ""]
+        )
+    with pytest.raises(PipelineError, match="common_name"):
+        observations.load_certificates(path)
+
+
+def test_observation_reader_rejects_a_formula_hostname(tmp_path):
+    path = tmp_path / observations.DEFAULT_OBSERVATIONS
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(observations.OBSERVATION_FIELDS)
+        writer.writerow([observations.collection_id(b"x"), 1, "=cmd", "example.com", "example.com"])
+    with pytest.raises(PipelineError, match="hostname_raw"):
+        observations.load_observations(path)
+
+
+def test_lifecycle_reader_rejects_a_formula_hostname(tmp_path):
+    path = tmp_path / lifecycle.DEFAULT_OUTPUT
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(lifecycle.LIFECYCLE_FIELDS)
+        writer.writerow(["=cmd", "example.com", "", "", 1, 1, "", "", 1])
+    with pytest.raises(PipelineError, match="hostname_normalized"):
+        lifecycle.load_lifecycle(path)

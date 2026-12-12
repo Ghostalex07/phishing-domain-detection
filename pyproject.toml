@@ -21,7 +21,12 @@ classifiers = [
 # 2.2.x and rapidfuzz after 3.14.5, so a tighter bound would block their current
 # releases on newer interpreters for no security benefit.
 dependencies = [
+    # IDNA2008 + UTS #46. The stdlib codec is IDNA2003 and rewrites real IDN
+    # registrable domains (faß.de -> fass.de), so it is not a safe substitute.
+    "idna>=3,<4",
     "numpy>=1.24,<3",
+    # Bundles a Public Suffix List snapshot; no network access at runtime.
+    "publicsuffixlist>=1.1,<2",
     "rapidfuzz>=3.9,<4",
 ]
 
@@ -41,6 +46,7 @@ phishing-similarity = "phishing_domain_detection.similarity:main"
 phishing-cluster = "phishing_domain_detection.clustering:main"
 phishing-base = "phishing_domain_detection.base_domain:main"
 phishing-detect = "phishing_domain_detection.detect_new:main"
+phishing-lifecycle = "phishing_domain_detection.lifecycle:main"
 phishing-pipeline = "phishing_domain_detection.pipeline:main"
 
 [tool.setuptools.packages.find]

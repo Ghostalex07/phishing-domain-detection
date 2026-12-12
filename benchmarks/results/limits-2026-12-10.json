@@ -1,0 +1,103 @@
+{
+  "environment": {
+    "python": "3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]",
+    "platform": "linux",
+    "platform_release": "Linux-6.8.0-155-generic-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "processor": "x86_64",
+    "cpu_model": "AMD Ryzen 5 PRO 5675U with Radeon Graphics",
+    "cpu_count": 12,
+    "dependencies": {
+      "phishing-domain-detection": "0.1.0",
+      "numpy": "2.5.5",
+      "rapidfuzz": "3.14.7",
+      "idna": "3.21",
+      "publicsuffixlist": "1.1.2.20261209"
+    }
+  },
+  "settings": {
+    "threshold": 0.8,
+    "repeat": 2,
+    "seed": 20261210
+  },
+  "datasets": {
+    "16000": {
+      "generation_seconds": 0.10223150999991049,
+      "raw_bytes": 320146,
+      "new_domains": 200,
+      "names": 16000
+    },
+    "24000": {
+      "generation_seconds": 0.15241461400000844,
+      "raw_bytes": 479580,
+      "new_domains": 200,
+      "names": 24000
+    }
+  },
+  "results": [
+    {
+      "candidate_pairs": 127992000,
+      "comparisons": 130039808,
+      "cdist_calls": 63,
+      "max_matrix_bytes": 32768000,
+      "matches": 171,
+      "clusters": 171,
+      "bases": 171,
+      "suspects": 3,
+      "timings": {
+        "extract": 0.15942004700036705,
+        "preprocess": 0.10661313450009402,
+        "similarity": 1.8060094990000835,
+        "clustering": 0.0007746350001980318,
+        "base_domain": 0.0028291984999668784,
+        "detect_new": 0.018496384500394925
+      },
+      "total_seconds": 2.0941428985011044,
+      "peaks": {
+        "extract": 2855487,
+        "preprocess": 3300496,
+        "similarity": 12416857,
+        "clustering": 163608,
+        "base_domain": 622744,
+        "detect_new": 173763
+      },
+      "peak_rss_kb": 119032,
+      "generation_seconds": 0.10223150999991049,
+      "raw_bytes": 320146,
+      "new_domains": 200,
+      "names": 16000
+    },
+    {
+      "candidate_pairs": 287988000,
+      "comparisons": 291065856,
+      "cdist_calls": 94,
+      "max_matrix_bytes": 49152000,
+      "matches": 260,
+      "clusters": 259,
+      "bases": 259,
+      "suspects": 3,
+      "timings": {
+        "extract": 0.2260966164999445,
+        "preprocess": 0.14741791199958243,
+        "similarity": 4.7337677515001815,
+        "clustering": 0.0013203940002313175,
+        "base_domain": 0.0037728620000052615,
+        "detect_new": 0.02489850350002598
+      },
+      "total_seconds": 5.137274039499971,
+      "peaks": {
+        "extract": 5847698,
+        "preprocess": 5205691,
+        "similarity": 18688636,
+        "clustering": 217912,
+        "base_domain": 1376408,
+        "detect_new": 173675
+      },
+      "peak_rss_kb": 167664,
+      "generation_seconds": 0.15241461400000844,
+      "raw_bytes": 479580,
+      "new_domains": 200,
+      "names": 24000
+    }
+  ]
+}

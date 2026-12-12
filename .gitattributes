@@ -1,0 +1,4 @@
+# The pipeline writes CSV with csv.writer's default CRLF line terminator, and the
+# committed data/ artefacts use the same convention. Tell git not to report the
+# CR as trailing whitespace on every regenerated row.
+*.csv whitespace=cr-at-eol

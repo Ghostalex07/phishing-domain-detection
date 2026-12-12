@@ -2,3 +2,5 @@
 # Keep in sync with [project.dependencies] in pyproject.toml.
 numpy>=1.24,<3
 rapidfuzz>=3.9,<4
+idna>=3,<4
+publicsuffixlist>=1.1,<2

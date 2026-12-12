@@ -17,6 +17,7 @@ from .cli import (
     resolve_input,
     resolve_path,
     run_step,
+    short_repr,
 )
 from .hostname import normalize, normalize_label, safe_cell
 
@@ -102,14 +103,15 @@ def load_counts(path: Path) -> dict[str, DomainCount]:
                 count = int(row["count"])
             except (TypeError, ValueError) as exc:
                 raise PipelineError(
-                    f"{path}: bad count {row['count']!r} for name {row['name']!r}"
+                    f"{path}: bad count {short_repr(row['count'])} "
+                    f"for name {short_repr(row['name'])}"
                 ) from exc
             name = normalize_label(row["name"])
             if name is None:
-                raise PipelineError(f"{path}: bad name {row['name']!r}")
+                raise PipelineError(f"{path}: bad name {short_repr(row['name'])}")
             domain = normalize(row["domain"])
             if domain is None:
-                raise PipelineError(f"{path}: bad domain {row['domain']!r}")
+                raise PipelineError(f"{path}: bad domain {short_repr(row['domain'])}")
             counts[name] = DomainCount(domain=domain, count=count)
     return counts
 
@@ -136,10 +138,18 @@ def save_counts(path: Path, counts: dict[str, DomainCount]) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     add_common_args(parser)
-    parser.add_argument("--input", type=Path, default=None,
-                        help=f"Raw domain list (default: <data-dir>/{DEFAULT_INPUT})")
-    parser.add_argument("--output", type=Path, default=None,
-                        help=f"Output CSV (default: <data-dir>/{DEFAULT_OUTPUT})")
+    parser.add_argument(
+        "--input",
+        type=Path,
+        default=None,
+        help=f"Raw domain list (default: <data-dir>/{DEFAULT_INPUT})",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help=f"Output CSV (default: <data-dir>/{DEFAULT_OUTPUT})",
+    )
     args = parser.parse_args(argv)
     config_logging(args.verbose)
     raise_csv_field_limit()

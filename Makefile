@@ -1,6 +1,6 @@
 PYTHON ?= $(shell command -v python3 || command -v python)
 
-.PHONY: install install-dev test lint format typecheck pipeline run clean
+.PHONY: install install-dev test lint format typecheck pipeline lifecycle run clean
 
 install:
 	$(PYTHON) -m pip install -e .
@@ -12,16 +12,19 @@ test:
 	$(PYTHON) -m pytest
 
 lint:
-	ruff check src tests
+	ruff check src tests benchmarks
 
 format:
-	ruff check --fix src tests
+	ruff check --fix src tests benchmarks
 
 typecheck:
 	$(PYTHON) -m mypy
 
 pipeline:
-	phishing-pipeline
+	$(PYTHON) -m phishing_domain_detection
+
+lifecycle:
+	$(PYTHON) -m phishing_domain_detection.lifecycle
 
 run: pipeline
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 
 from .cli import (
@@ -16,6 +17,7 @@ from .cli import (
     resolve_input,
     resolve_path,
     run_step,
+    short_repr,
 )
 from .clustering import parse_clusters
 from .hostname import normalize_label, safe_cell
@@ -26,7 +28,34 @@ logger = logging.getLogger(__name__)
 DEFAULT_CLUSTERS = "clusters.txt"
 DEFAULT_DOMAINS = "domains_clean.csv"
 DEFAULT_OUTPUT = "base_domains.csv"
-CSV_FIELDS = ("cluster_id", "base_domain", "members")
+CSV_FIELDS = (
+    "cluster_id",
+    "base_domain",
+    "members",
+    "cluster_size",
+    "selection_reason",
+    "reference_status",
+)
+
+# Every automatically selected representative is a candidate reference, never a
+# verified brand domain. The cluster's shortest member is a heuristic, not
+# evidence of legitimacy, and a CT dump can contain only lookalikes.
+CANDIDATE_REFERENCE = "candidate"
+
+
+@dataclass(frozen=True, slots=True)
+class BaseDomain:
+    """A cluster representative plus the provenance an analyst needs.
+
+    ``reference_status`` is deliberately fixed to ``candidate`` by the automatic
+    selector. Promoting a domain to ``verified`` requires an explicit, reviewed
+    reference list, which this stage does not yet accept.
+    """
+
+    base_domain: str
+    members: tuple[str, ...]
+    selection_reason: str
+    reference_status: str = CANDIDATE_REFERENCE
 
 
 def load_base_domains(path: Path) -> list[str]:
@@ -47,9 +76,25 @@ def load_base_domains(path: Path) -> list[str]:
         for row in reader:
             base = normalize_label(row["base_domain"])
             if base is None:
-                raise PipelineError(f"{path}: bad base_domain {row['base_domain']!r}")
+                raise PipelineError(f"{path}: bad base_domain {short_repr(row['base_domain'])}")
             bases.append(base)
     return bases
+
+
+def _choose_base(members: list[str], frequency: dict[str, int]) -> tuple[str, str]:
+    """Return ``(base_domain, selection_reason)`` for one cluster."""
+    usable = [member for member in members if member and member.strip()]
+    if not usable:
+        raise PipelineError("cannot select a base domain from an empty cluster")
+    shortest = min(len(member) for member in usable)
+    short = [member for member in usable if len(member) == shortest]
+    if len(short) == 1:
+        return short[0], "shortest_name"
+    best_frequency = max(frequency.get(member, 0) for member in short)
+    most_frequent = [member for member in short if frequency.get(member, 0) == best_frequency]
+    if len(most_frequent) == 1:
+        return most_frequent[0], "shortest_name+frequency"
+    return min(most_frequent), "shortest_name+frequency+alphabetical"
 
 
 def select_base_domain(members: list[str], frequency: dict[str, int]) -> str:
@@ -61,6 +106,10 @@ def select_base_domain(members: list[str], frequency: dict[str, int]) -> str:
     than a decoration bolted onto it (``ad-digital`` over ``pazdigital``).
     Certificate Transparency frequency is only a tie-breaker: it reflects how
     many certificates a name appears in, which is a noisy proxy for legitimacy.
+
+    This remains a heuristic. The chosen name is written to ``base_domains.csv``
+    with ``reference_status=candidate``; nothing downstream may treat it as a
+    verified brand domain.
 
     Args:
         members: Names in the cluster.
@@ -74,43 +123,65 @@ def select_base_domain(members: list[str], frequency: dict[str, int]) -> str:
         PipelineError: if the cluster has no usable member, which would otherwise
             write an empty ``base_domain`` cell into the report.
     """
-    usable = [member for member in members if member and member.strip()]
-    if not usable:
-        raise PipelineError("cannot select a base domain from an empty cluster")
-    return min(usable, key=lambda member: (len(member), -frequency.get(member, 0), member))
+    return _choose_base(members, frequency)[0]
 
 
-def select_base_domains(
-    clusters: list[list[str]], frequency: dict[str, int]
-) -> list[tuple[str, list[str]]]:
-    """Return ``(base_domain, sorted_members)`` for every cluster."""
-    return [(select_base_domain(cluster, frequency), sorted(cluster)) for cluster in clusters]
+def select_base_domains(clusters: list[list[str]], frequency: dict[str, int]) -> list[BaseDomain]:
+    """Return one :class:`BaseDomain` per cluster, with sorted members."""
+    rows: list[BaseDomain] = []
+    for cluster in clusters:
+        base, reason = _choose_base(cluster, frequency)
+        rows.append(BaseDomain(base, tuple(sorted(cluster)), reason))
+    return rows
 
 
-def save_base_domains(path: Path, rows: list[tuple[str, list[str]]]) -> None:
-    """Persist one ``(base_domain, members)`` pair per row, tagged with a cluster id.
+def save_base_domains(path: Path, rows: list[BaseDomain]) -> None:
+    """Persist one :class:`BaseDomain` per row, tagged with a cluster id.
 
-    Members are joined with ``"|"`` into a single cell so the file stays a
-    three-column CSV.
+    Members are joined with ``"|"`` into a single cell. The extra columns make
+    the selection reproducible and stop the representative from being mistaken
+    for a verified brand: ``selection_reason`` records which tie-break fired,
+    ``reference_status`` is always ``candidate`` for automatically selected
+    bases, and ``cluster_size`` makes unusually large (chained) clusters
+    visible to an analyst.
     """
     with path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
         writer.writerow(CSV_FIELDS)
-        for index, (base, members) in enumerate(rows, start=1):
+        for index, row in enumerate(rows, start=1):
             writer.writerow(
-                [index, safe_cell(base), "|".join(safe_cell(member) for member in members)]
+                [
+                    index,
+                    safe_cell(row.base_domain),
+                    "|".join(safe_cell(member) for member in row.members),
+                    len(row.members),
+                    safe_cell(row.selection_reason),
+                    safe_cell(row.reference_status),
+                ]
             )
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     add_common_args(parser)
-    parser.add_argument("--clusters", type=Path, default=None,
-                        help=f"Cluster list (default: <data-dir>/{DEFAULT_CLUSTERS})")
-    parser.add_argument("--domains", type=Path, default=None,
-                        help=f"Clean domains CSV (default: <data-dir>/{DEFAULT_DOMAINS})")
-    parser.add_argument("--output", type=Path, default=None,
-                        help=f"Output CSV (default: <data-dir>/{DEFAULT_OUTPUT})")
+    parser.add_argument(
+        "--clusters",
+        type=Path,
+        default=None,
+        help=f"Cluster list (default: <data-dir>/{DEFAULT_CLUSTERS})",
+    )
+    parser.add_argument(
+        "--domains",
+        type=Path,
+        default=None,
+        help=f"Clean domains CSV (default: <data-dir>/{DEFAULT_DOMAINS})",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help=f"Output CSV (default: <data-dir>/{DEFAULT_OUTPUT})",
+    )
     args = parser.parse_args(argv)
     config_logging(args.verbose)
     raise_csv_field_limit()

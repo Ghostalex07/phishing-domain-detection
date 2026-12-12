@@ -2,14 +2,14 @@ import json
 
 import pytest
 
-from phishing_domain_detection import extract_domains
+from phishing_domain_detection import extract_domains, observations
 from phishing_domain_detection.cli import PipelineError
 
 RECORDS = [
-    {"name_value": "www.tiffany.com"},
-    {"name_value": "a.wazizu.com\nSee www.rapidssl.com/resources/cps (c)12"},
-    {"name_value": "Go to https://www.thawte.com/repository/index.html\nWWW.PATH2USA.COM"},
-    {},
+    {"id": 1, "name_value": "www.tiffany.com"},
+    {"id": 2, "name_value": "a.wazizu.com\nSee www.rapidssl.com/resources/cps (c)12"},
+    {"id": 3, "name_value": "Go to https://www.thawte.com/repository/index.html\nWWW.PATH2USA.COM"},
+    {"id": 4},
 ]
 
 
@@ -124,3 +124,53 @@ def test_main_reports_a_bad_payload_without_a_traceback(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "expected a JSON array" in captured.err
     assert "Traceback" not in captured.err
+
+
+def test_main_writes_the_additive_observation_tables_by_default(tmp_path):
+    (tmp_path / "crtsh_raw.json").write_text(json.dumps(RECORDS), encoding="utf-8")
+    assert extract_domains.main(["--data-dir", str(tmp_path)]) == 0
+    assert (tmp_path / "certificates.csv").is_file()
+    assert (tmp_path / "observations.csv").is_file()
+    assert (tmp_path / "certificates.csv").read_text(encoding="utf-8").splitlines()[0] == (
+        ",".join(observations.CERTIFICATE_FIELDS)
+    )
+
+
+def test_main_accepts_collected_at_and_custom_observation_paths(tmp_path):
+    (tmp_path / "crtsh_raw.json").write_text(json.dumps(RECORDS), encoding="utf-8")
+    certificates = tmp_path / "certs.csv"
+    rows = tmp_path / "hosts.csv"
+    assert (
+        extract_domains.main(
+            [
+                "--data-dir",
+                str(tmp_path),
+                "--certificates-output",
+                str(certificates),
+                "--observations-output",
+                str(rows),
+                "--collected-at",
+                "2026-12-12T10:00:00Z",
+            ]
+        )
+        == 0
+    )
+    loaded = observations.load_observation_tables(certificates, rows)
+    assert {certificate.collected_at for certificate in loaded[0]} == {"2026-12-12T10:00:00Z"}
+
+
+def test_main_rejects_a_naive_collected_at(tmp_path, capsys):
+    (tmp_path / "crtsh_raw.json").write_text(json.dumps(RECORDS), encoding="utf-8")
+    assert (
+        extract_domains.main(["--data-dir", str(tmp_path), "--collected-at", "2026-12-12T10:00:00"])
+        == 1
+    )
+    assert "timezone" in capsys.readouterr().err
+
+
+def test_load_records_from_bytes_does_not_reserialize_the_dump(tmp_path):
+    raw = b'[ {"id": 1, "name_value": "example.com"} ]'
+    path = tmp_path / "crtsh_raw.json"
+    assert extract_domains.load_records_from_bytes(raw, path) == [
+        {"id": 1, "name_value": "example.com"}
+    ]

@@ -1,13 +1,14 @@
 import json
 
 import pytest
-from conftest import OUTPUT_FILES, assert_bare_hostnames
+from conftest import LEGACY_OUTPUT_FILES, OUTPUT_FILES, assert_bare_hostnames
 
 from phishing_domain_detection import (
     base_domain,
     clustering,
     detect_new,
     extract_domains,
+    observations,
     pipeline,
     preprocess,
     similarity,
@@ -15,14 +16,13 @@ from phishing_domain_detection import (
 from phishing_domain_detection.cli import PipelineError
 
 RECORDS = [
-    {"name_value": "www.tiffany.com"},
-    {"name_value": "*.bank.com.au"},
-    {"name_value": "go to https://evil.test/path\nshop.com.au"},
-    {"name_value": "absbook.com\nabsbook.net\ncasebook.com"},
-    {"name_value": "=1+1.com\nnoise, prose and URLs"},
-    {"name_value": ""},
-    {},
-    "not even a dict",
+    {"id": 1, "name_value": "www.tiffany.com"},
+    {"id": 2, "name_value": "*.bank.com.au"},
+    {"id": 3, "name_value": "go to https://evil.test/path\nshop.com.au"},
+    {"id": 4, "name_value": "absbook.com\nabsbook.net\ncasebook.com"},
+    {"id": 5, "name_value": "=1+1.com\nnoise, prose and URLs"},
+    {"id": 6, "name_value": ""},
+    {"id": 7},
 ]
 
 
@@ -71,7 +71,10 @@ def test_run_pipeline_flags_the_typosquat(data_dir):
     (data_dir / detect_new.DEFAULT_NEW).write_text("absbok.com\n", encoding="utf-8")
     pipeline.run_pipeline(data_dir)
     report = (data_dir / detect_new.DEFAULT_OUTPUT).read_text(encoding="utf-8")
-    assert report == "new_domain,matched_base,similarity\nabsbok.com,absbook,0.92\n"
+    assert report == (
+        "new_domain,matched_base,similarity,method,threshold\n"
+        "absbok.com,absbook,0.92,edit_similarity,0.75\n"
+    )
 
 
 def test_missing_seed_list_writes_an_empty_report_instead_of_failing(data_dir):
@@ -79,7 +82,7 @@ def test_missing_seed_list_writes_an_empty_report_instead_of_failing(data_dir):
     assert not (data_dir / detect_new.DEFAULT_NEW).exists()
     pipeline.run_pipeline(data_dir)
     assert (data_dir / detect_new.DEFAULT_OUTPUT).read_text(encoding="utf-8") == (
-        "new_domain,matched_base,similarity\n"
+        "new_domain,matched_base,similarity,method,threshold\n"
     )
 
 
@@ -154,3 +157,107 @@ def test_a_clean_run_writes_only_bare_hostnames_to_the_raw_list(data_dir):
     assert lines.endswith("\n") and "\n\n" not in lines
     for domain in lines.splitlines():
         assert preprocess.normalize(domain) is not None
+
+
+def test_run_pipeline_writes_the_additive_observation_tables(data_dir):
+    pipeline.run_pipeline(data_dir)
+    certificates, rows = observations.load_observation_tables(
+        data_dir / observations.DEFAULT_CERTIFICATES,
+        data_dir / observations.DEFAULT_OBSERVATIONS,
+    )
+    assert len(certificates) == len(RECORDS)
+    assert {certificate.certificate_id for certificate in certificates} == set(range(1, 8))
+    assert {row.hostname_normalized for row in rows} >= {
+        "absbook.com",
+        "bank.com.au",
+        "shop.com.au",
+        "www.tiffany.com",
+    }
+    assert all(certificate.collected_at == "" for certificate in certificates)
+
+
+def test_collected_at_is_optional_and_does_not_change_legacy_outputs(data_dir, tmp_path):
+    pipeline.run_pipeline(data_dir)
+    legacy = {name: (data_dir / name).read_bytes() for name in LEGACY_OUTPUT_FILES}
+
+    second = tmp_path / "timestamped"
+    second.mkdir()
+    (second / "crtsh_raw.json").write_text(json.dumps(RECORDS), encoding="utf-8")
+    collected_at = "2026-12-12T10:00:00+00:00"
+    pipeline.run_pipeline(second, collected_at=collected_at)
+
+    assert {name: (second / name).read_bytes() for name in LEGACY_OUTPUT_FILES} == legacy
+    certificates, _ = observations.load_observation_tables(
+        second / observations.DEFAULT_CERTIFICATES,
+        second / observations.DEFAULT_OBSERVATIONS,
+    )
+    assert {certificate.collected_at for certificate in certificates} == {collected_at}
+    assert {certificate.collection_id for certificate in certificates} != {
+        certificate.collection_id
+        for certificate in observations.load_certificates(
+            data_dir / observations.DEFAULT_CERTIFICATES
+        )
+    }
+
+
+def test_main_rejects_a_naive_collected_at(data_dir, capsys):
+    assert (
+        pipeline.main(["--data-dir", str(data_dir), "--collected-at", "2026-12-12T10:00:00"]) == 1
+    )
+    assert "timezone" in capsys.readouterr().err
+
+
+def test_a_malformed_ct_record_fails_the_observation_step(tmp_path):
+    (tmp_path / "crtsh_raw.json").write_text(json.dumps(["not an object"]), encoding="utf-8")
+    with pytest.raises(PipelineError, match="record 1"):
+        pipeline.run_pipeline(tmp_path)
+
+
+def test_running_the_same_collection_twice_is_idempotent(data_dir):
+    pipeline.run_pipeline(data_dir)
+    cert_path = data_dir / observations.DEFAULT_CERTIFICATES
+    obs_path = data_dir / observations.DEFAULT_OBSERVATIONS
+    first = cert_path.read_bytes(), obs_path.read_bytes()
+    pipeline.run_pipeline(data_dir)
+    assert (cert_path.read_bytes(), obs_path.read_bytes()) == first
+
+
+def test_pipeline_appends_a_new_timestamped_collection(data_dir):
+    pipeline.run_pipeline(data_dir, collected_at="2026-12-10T00:00:00+00:00")
+    cert_path = data_dir / observations.DEFAULT_CERTIFICATES
+    obs_path = data_dir / observations.DEFAULT_OBSERVATIONS
+    one = len(observations.load_certificates(cert_path))
+    pipeline.run_pipeline(data_dir, collected_at="2026-12-11T00:00:00+00:00")
+    two = len(observations.load_certificates(cert_path))
+    assert two == 2 * one
+    assert len(observations.load_observations(obs_path)) > 0
+
+
+def test_pipeline_replace_mode_keeps_only_the_current_collection(data_dir):
+    pipeline.run_pipeline(data_dir, collected_at="2026-12-10T00:00:00+00:00")
+    pipeline.run_pipeline(
+        data_dir,
+        collected_at="2026-12-11T00:00:00+00:00",
+        observations_mode="replace",
+    )
+    certificates = observations.load_certificates(
+        data_dir / observations.DEFAULT_CERTIFICATES
+    )
+    assert {certificate.collected_at for certificate in certificates} == {
+        "2026-12-11T00:00:00+00:00"
+    }
+
+
+def test_pipeline_retention_prunes_the_oldest_collection(data_dir):
+    pipeline.run_pipeline(data_dir, collected_at="2026-12-10T00:00:00+00:00")
+    pipeline.run_pipeline(
+        data_dir,
+        collected_at="2026-12-11T00:00:00+00:00",
+        retain_collections=1,
+    )
+    certificates = observations.load_certificates(
+        data_dir / observations.DEFAULT_CERTIFICATES
+    )
+    assert {certificate.collected_at for certificate in certificates} == {
+        "2026-12-11T00:00:00+00:00"
+    }

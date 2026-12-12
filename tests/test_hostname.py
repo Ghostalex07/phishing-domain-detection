@@ -91,6 +91,90 @@ def test_registrable_domain_returns_none_for_single_label():
 
 
 # --------------------------------------------------------------------------
+# IDNA and the Public Suffix List: the Phase 1 correctness work.
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("münchen.de", "xn--mnchen-3ya.de"),
+        ("MÜNCHEN.DE", "xn--mnchen-3ya.de"),
+        ("BÜCHER.example", "xn--bcher-kva.example"),
+        ("пример.рф", "xn--e1afmkfd.xn--p1ai"),
+        ("example。com", "example.com"),
+        ("*.münchen.de.", "xn--mnchen-3ya.de"),
+    ],
+)
+def test_normalize_converts_idn_to_canonical_punycode(raw, expected):
+    assert normalize(raw) == expected
+
+
+def test_normalize_uses_idna2008_not_the_lossy_stdlib_codec():
+    """``faß.de`` is the IDN ``xn--fa-hia.de``; IDNA2003 would rewrite it to
+    ``fass.de`` and silently point the analysis at a different domain."""
+    assert normalize("faß.de") == "xn--fa-hia.de"
+    assert normalize("fass.de") == "fass.de"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "☃.net",  # not a valid IDNA code point
+        "a_b.com",  # underscore is not legal in a hostname
+        "xn--a.com",  # malformed A-label
+        "xn--.com",  # empty punycode payload
+        "münchen..de",  # empty label
+        "a" * 64 + ".com",
+        ".".join(["a" * 63] * 4) + ".com",  # 259 octets, over the DNS limit
+    ],
+)
+def test_normalize_rejects_invalid_idn_and_overlong_names(raw):
+    assert normalize(raw) is None
+
+
+def test_normalize_accepts_an_idn_tld_in_punycode():
+    assert normalize("example.xn--p1ai") == "example.xn--p1ai"
+    assert normalize("пример.рф") == "xn--e1afmkfd.xn--p1ai"
+
+
+def test_normalize_label_converts_idn_to_punycode():
+    assert normalize_label("BÜCHER") == "xn--bcher-kva"
+    assert normalize_label("☃") is None
+    assert normalize_label("xn--a") is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # PSL private suffix: the registrant owns ``example.github.io``.
+        ("www.example.github.io", "example.github.io"),
+        # PSL wildcard under a normal TLD.
+        ("a.b.ide.kyoto.jp", "b.ide.kyoto.jp"),
+        # Long multi-label suffix not in the curated table.
+        ("www.shop.com.ar", "shop.com.ar"),
+        # Unknown TLD is public by default, so the last two labels are kept.
+        ("a.b.unknowntld", "b.unknowntld"),
+        # The curated sch.uk override: a school is the registrable domain, not
+        # a public suffix as the PSL's *.sch.uk wildcard would say.
+        ("www.shop.sch.uk", "shop.sch.uk"),
+    ],
+)
+def test_registrable_domain_uses_the_public_suffix_list(raw, expected):
+    assert registrable_domain(raw) == expected
+
+
+def test_registrable_domain_returns_none_for_a_public_suffix_only():
+    assert registrable_domain("co.uk") is None
+    assert registrable_domain("com") is None
+    assert registrable_domain("1.2.3.4") is None
+
+
+def test_idn_and_punycode_forms_reduce_to_the_same_registrable_domain():
+    assert registrable_domain("www.münchen.de") == registrable_domain("www.xn--mnchen-3ya.de")
+
+
+# --------------------------------------------------------------------------
 # normalize_label: the validator for a single DNS label.
 # --------------------------------------------------------------------------
 
@@ -221,7 +305,7 @@ def test_safe_cell_prefixes_rather_than_strips_a_legitimate_leading_hyphen():
 @pytest.mark.parametrize(
     "raw",
     [
-        "=HYPERLINK(\"http://evil.example\",\"click\").com",
+        '=HYPERLINK("http://evil.example","click").com',
         "+SUM(1+1).com",
         "-2+3.com",
         "@sum(1+1).x",

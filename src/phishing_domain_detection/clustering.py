@@ -14,6 +14,7 @@ from .cli import (
     resolve_input,
     resolve_path,
     run_step,
+    short_repr,
 )
 from .hostname import normalize_label, safe_cell
 from .similarity import load_pairs
@@ -99,7 +100,7 @@ def parse_clusters(path: Path) -> list[list[str]]:
             for raw in match.group(1).split(","):
                 member = normalize_label(raw)
                 if member is None:
-                    raise PipelineError(f"{path}: bad cluster member {raw.strip()!r}")
+                    raise PipelineError(f"{path}: bad cluster member {short_repr(raw.strip())}")
                 members.append(member)
             clusters.append(members)
     return clusters
@@ -108,10 +109,18 @@ def parse_clusters(path: Path) -> list[list[str]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     add_common_args(parser)
-    parser.add_argument("--input", type=Path, default=None,
-                        help=f"Similar pairs CSV (default: <data-dir>/{DEFAULT_INPUT})")
-    parser.add_argument("--output", type=Path, default=None,
-                        help=f"Output cluster list (default: <data-dir>/{DEFAULT_OUTPUT})")
+    parser.add_argument(
+        "--input",
+        type=Path,
+        default=None,
+        help=f"Similar pairs CSV (default: <data-dir>/{DEFAULT_INPUT})",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help=f"Output cluster list (default: <data-dir>/{DEFAULT_OUTPUT})",
+    )
     args = parser.parse_args(argv)
     config_logging(args.verbose)
     raise_csv_field_limit()

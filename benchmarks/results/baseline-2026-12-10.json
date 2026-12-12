@@ -1,0 +1,291 @@
+{
+  "environment": {
+    "python": "3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]",
+    "platform": "linux",
+    "cpu_count": 12
+  },
+  "settings": {
+    "threshold": 0.8,
+    "repeat": 3,
+    "seed": 20261210
+  },
+  "datasets": {
+    "500": {
+      "generation_seconds": 0.005769352000243089,
+      "raw_bytes": 10074,
+      "new_domains": 200,
+      "names": 500
+    },
+    "1000": {
+      "generation_seconds": 0.00740014299935865,
+      "raw_bytes": 19923,
+      "new_domains": 200,
+      "names": 1000
+    },
+    "2000": {
+      "generation_seconds": 0.013484600999618124,
+      "raw_bytes": 40165,
+      "new_domains": 200,
+      "names": 2000
+    },
+    "3000": {
+      "generation_seconds": 0.021286823000082222,
+      "raw_bytes": 59714,
+      "new_domains": 200,
+      "names": 3000
+    },
+    "5000": {
+      "generation_seconds": 0.03346165800030576,
+      "raw_bytes": 100062,
+      "new_domains": 200,
+      "names": 5000
+    },
+    "8000": {
+      "generation_seconds": 0.04675959300038812,
+      "raw_bytes": 159315,
+      "new_domains": 200,
+      "names": 8000
+    },
+    "12000": {
+      "generation_seconds": 0.07209989700004371,
+      "raw_bytes": 240270,
+      "new_domains": 200,
+      "names": 12000
+    }
+  },
+  "results": [
+    {
+      "candidate_pairs": 124750,
+      "comparisons": 250000,
+      "cdist_calls": 2,
+      "max_matrix_bytes": 1024000,
+      "matches": 4,
+      "clusters": 4,
+      "bases": 4,
+      "suspects": 3,
+      "timings": {
+        "extract": 0.007014363999587658,
+        "preprocess": 0.0035274249994472484,
+        "similarity": 0.005768961000285344,
+        "clustering": 0.0001724460007608286,
+        "base_domain": 0.0002181530007874244,
+        "detect_new": 0.0014534260008076672
+      },
+      "total_seconds": 0.01815477500167617,
+      "peaks": {
+        "extract": 120324,
+        "preprocess": 262529,
+        "similarity": 513332,
+        "clustering": 7488,
+        "base_domain": 151459,
+        "detect_new": 173559
+      },
+      "peak_rss_kb": 38456,
+      "generation_seconds": 0.005769352000243089,
+      "raw_bytes": 10074,
+      "new_domains": 200,
+      "names": 500
+    },
+    {
+      "candidate_pairs": 499500,
+      "comparisons": 1000000,
+      "cdist_calls": 4,
+      "max_matrix_bytes": 2048000,
+      "matches": 10,
+      "clusters": 10,
+      "bases": 10,
+      "suspects": 4,
+      "timings": {
+        "extract": 0.010844110999641998,
+        "preprocess": 0.007414579999931448,
+        "similarity": 0.01815785100006906,
+        "clustering": 0.00017621300048631383,
+        "base_domain": 0.000304554999274842,
+        "detect_new": 0.002165502000025299
+      },
+      "total_seconds": 0.03906281199942896,
+      "peaks": {
+        "extract": 180523,
+        "preprocess": 360972,
+        "similarity": 1044684,
+        "clustering": 10712,
+        "base_domain": 166706,
+        "detect_new": 174273
+      },
+      "peak_rss_kb": 40836,
+      "generation_seconds": 0.00740014299935865,
+      "raw_bytes": 19923,
+      "new_domains": 200,
+      "names": 1000
+    },
+    {
+      "candidate_pairs": 1999000,
+      "comparisons": 4000000,
+      "cdist_calls": 8,
+      "max_matrix_bytes": 4096000,
+      "matches": 19,
+      "clusters": 19,
+      "bases": 19,
+      "suspects": 4,
+      "timings": {
+        "extract": 0.021102364999933343,
+        "preprocess": 0.014923789000022225,
+        "similarity": 0.06517922199964232,
+        "clustering": 0.0002582279994385317,
+        "base_domain": 0.00046695299988641636,
+        "detect_new": 0.0029406869998638285
+      },
+      "total_seconds": 0.10487124399878667,
+      "peaks": {
+        "extract": 423882,
+        "preprocess": 556685,
+        "similarity": 1703244,
+        "clustering": 17280,
+        "base_domain": 196211,
+        "detect_new": 174063
+      },
+      "peak_rss_kb": 46928,
+      "generation_seconds": 0.013484600999618124,
+      "raw_bytes": 40165,
+      "new_domains": 200,
+      "names": 2000
+    },
+    {
+      "candidate_pairs": 4498500,
+      "comparisons": 9000000,
+      "cdist_calls": 12,
+      "max_matrix_bytes": 6144000,
+      "matches": 30,
+      "clusters": 30,
+      "bases": 30,
+      "suspects": 4,
+      "timings": {
+        "extract": 0.0302876899995681,
+        "preprocess": 0.019159673000103794,
+        "similarity": 0.13385192199984886,
+        "clustering": 0.0002181529998779297,
+        "base_domain": 0.0005713699993066257,
+        "detect_new": 0.003869110999403347
+      },
+      "total_seconds": 0.18795791899810865,
+      "peaks": {
+        "extract": 569386,
+        "preprocess": 777792,
+        "similarity": 2361084,
+        "clustering": 25224,
+        "base_domain": 252932,
+        "detect_new": 174021
+      },
+      "peak_rss_kb": 56372,
+      "generation_seconds": 0.021286823000082222,
+      "raw_bytes": 59714,
+      "new_domains": 200,
+      "names": 3000
+    },
+    {
+      "candidate_pairs": 12497500,
+      "comparisons": 25000000,
+      "cdist_calls": 20,
+      "max_matrix_bytes": 10240000,
+      "matches": 48,
+      "clusters": 48,
+      "bases": 48,
+      "suspects": 3,
+      "timings": {
+        "extract": 0.05049434099964856,
+        "preprocess": 0.029711981999753334,
+        "similarity": 0.3489892609995877,
+        "clustering": 0.0002878140003303997,
+        "base_domain": 0.0008790510000835638,
+        "detect_new": 0.005714016000638367
+      },
+      "total_seconds": 0.43607646500004194,
+      "peaks": {
+        "extract": 1378259,
+        "preprocess": 1118430,
+        "similarity": 3931788,
+        "clustering": 44936,
+        "base_domain": 260632,
+        "detect_new": 173646
+      },
+      "peak_rss_kb": 70344,
+      "generation_seconds": 0.03346165800030576,
+      "raw_bytes": 100062,
+      "new_domains": 200,
+      "names": 5000
+    },
+    {
+      "candidate_pairs": 31996000,
+      "comparisons": 64000000,
+      "cdist_calls": 32,
+      "max_matrix_bytes": 16384000,
+      "matches": 82,
+      "clusters": 82,
+      "bases": 82,
+      "suspects": 4,
+      "timings": {
+        "extract": 0.08047167699987767,
+        "preprocess": 0.050131993000832153,
+        "similarity": 0.8669731560003129,
+        "clustering": 0.0003961390002586995,
+        "base_domain": 0.0014315540001916816,
+        "detect_new": 0.009296575000007579
+      },
+      "total_seconds": 1.0087010940014807,
+      "peaks": {
+        "extract": 1687590,
+        "preprocess": 1731180,
+        "similarity": 6288364,
+        "clustering": 67288,
+        "base_domain": 378898,
+        "detect_new": 174009
+      },
+      "peak_rss_kb": 78676,
+      "generation_seconds": 0.04675959300038812,
+      "raw_bytes": 159315,
+      "new_domains": 200,
+      "names": 8000
+    },
+    {
+      "candidate_pairs": 71994000,
+      "comparisons": 144000000,
+      "cdist_calls": 47,
+      "max_matrix_bytes": 24576000,
+      "matches": 114,
+      "clusters": 113,
+      "bases": 113,
+      "suspects": 5,
+      "timings": {
+        "extract": 0.12197270499927981,
+        "preprocess": 0.07743547200061585,
+        "similarity": 2.1004255180005202,
+        "clustering": 0.0005970880001768819,
+        "base_domain": 0.0024472140003126697,
+        "detect_new": 0.014301771999271295
+      },
+      "total_seconds": 2.3171797690001767,
+      "peaks": {
+        "extract": 2279126,
+        "preprocess": 2620183,
+        "similarity": 9429268,
+        "clustering": 91128,
+        "base_domain": 622744,
+        "detect_new": 174497
+      },
+      "peak_rss_kb": 99208,
+      "generation_seconds": 0.07209989700004371,
+      "raw_bytes": 240270,
+      "new_domains": 200,
+      "names": 12000
+    }
+  ],
+  "max_pairs_probe": {
+    "names": 4000,
+    "candidate_pairs": 7998000,
+    "max_pairs": 1000000,
+    "outcome": "no error",
+    "seconds": 0.3937754580001638,
+    "comparisons": 16000000,
+    "peak_rss_kb": 73648
+  }
+}

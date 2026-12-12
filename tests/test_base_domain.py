@@ -15,7 +15,47 @@ def test_select_base_domain_breaks_ties_by_frequency():
 
 def test_select_base_domains_sorts_members():
     rows = base_domain.select_base_domains([["bb", "a"]], {})
-    assert rows == [("a", ["a", "bb"])]
+    assert rows == [base_domain.BaseDomain("a", ("a", "bb"), "shortest_name")]
+
+
+def test_chained_cluster_remains_visible_and_is_never_trusted():
+    """a-b-c can be chained through b; the base is still only a candidate."""
+    row = base_domain.select_base_domains([["bank", "bankonline", "onlineportal"]], {})[0]
+    assert row.base_domain == "bank"
+    assert row.members == ("bank", "bankonline", "onlineportal")
+    assert len(row.members) == 3
+    assert row.reference_status == "candidate"
+
+
+def test_ambiguous_cluster_reports_the_alphabetical_tie_break():
+    """Two plausible brands cannot make the selector assert legitimacy."""
+    row = base_domain.select_base_domains([["acme", "zonk"]], {"acme": 1, "zonk": 1})[0]
+    assert row.base_domain == "acme"
+    assert row.selection_reason == "shortest_name+frequency+alphabetical"
+    assert row.reference_status == "candidate"
+
+
+def test_selection_reasons_are_explicit():
+    shortest = base_domain.select_base_domains([["bb", "a"]], {})[0]
+    assert shortest.selection_reason == "shortest_name"
+
+    frequent = base_domain.select_base_domains([["foo", "bar"]], {"foo": 1, "bar": 5})[0]
+    assert (frequent.base_domain, frequent.selection_reason) == (
+        "bar",
+        "shortest_name+frequency",
+    )
+
+    alphabetical = base_domain.select_base_domains([["bb", "aa"]], {"aa": 1, "bb": 1})[0]
+    assert (alphabetical.base_domain, alphabetical.selection_reason) == (
+        "aa",
+        "shortest_name+frequency+alphabetical",
+    )
+
+
+def test_every_automatic_base_is_a_candidate_not_a_verified_reference():
+    row = base_domain.select_base_domains([["foooooo", "foo"]], {})[0]
+    assert row.reference_status == "candidate"
+    assert base_domain.CANDIDATE_REFERENCE == "candidate"
 
 
 def test_select_base_domain_ignores_input_order():
@@ -39,10 +79,15 @@ def test_parse_clusters_lives_with_the_writer(tmp_path):
 
 def test_save_base_domains_round_trips(tmp_path):
     path = tmp_path / "base_domains.csv"
-    rows = [("a", ["a", "bb"]), ("solo", ["solo"])]
+    rows = [
+        base_domain.BaseDomain("a", ("a", "bb"), "shortest_name"),
+        base_domain.BaseDomain("solo", ("solo",), "shortest_name"),
+    ]
     base_domain.save_base_domains(path, rows)
     assert path.read_text(encoding="utf-8") == (
-        "cluster_id,base_domain,members\n1,a,a|bb\n2,solo,solo\n"
+        "cluster_id,base_domain,members,cluster_size,selection_reason,reference_status\n"
+        "1,a,a|bb,2,shortest_name,candidate\n"
+        "2,solo,solo,1,shortest_name,candidate\n"
     )
     assert base_domain.load_base_domains(path) == ["a", "solo"]
 

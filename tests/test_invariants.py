@@ -23,9 +23,9 @@ from phishing_domain_detection import (
 # Records that produce a handful of real clusters, so a run has something to
 # detect rather than an empty report.
 RECORDS = [
-    {"name_value": "absbook.com\nabsbook.net\ncasebook.com"},
-    {"name_value": "bank.com.au\nshop.com.au"},
-    {"name_value": "www.tiffany.com"},
+    {"id": 1, "name_value": "absbook.com\nabsbook.net\ncasebook.com"},
+    {"id": 2, "name_value": "bank.com.au\nshop.com.au"},
+    {"id": 3, "name_value": "www.tiffany.com"},
 ]
 
 
@@ -149,6 +149,15 @@ def test_the_data_dir_check_visits_every_declared_output(tmp_path, check_outputs
         "clusters.txt": "Cluster 1: absbook, casebook\n",
         "base_domains.csv": "cluster_id,base_domain,members\n1,absbook,absbook|casebook\n",
         "suspect_domains.csv": "new_domain,matched_base,similarity\nabsbok.com,absbook,0.92\n",
+        "certificates.csv": (
+            "collection_id,certificate_id,common_name,issuer_ca_id,issuer_name,"
+            "not_before,not_after,entry_timestamp,source,collected_at\n"
+            f"{'a' * 64},1,example.com,1,CA,,,,crt.sh,\n"
+        ),
+        "observations.csv": (
+            "collection_id,certificate_id,hostname_raw,hostname_normalized,registrable_domain\n"
+            f"{'a' * 64},1,example.com,example.com,example.com\n"
+        ),
     }
     for name in OUTPUT_FILES:
         (tmp_path / name).write_text(clean[name], encoding="utf-8")
@@ -287,9 +296,7 @@ def test_a_tampered_clusters_txt_stops_the_base_domain_step(tmp_path, capsys, ch
     """Step 5 turns every cluster into a base domain, so it must validate members."""
     data, attacker = _split_dirs(tmp_path)
     synced = attacker / clustering.DEFAULT_OUTPUT
-    synced.write_text(
-        "Cluster 1: absbook\nCluster 2: =cmd|'/c calc'!A1\n", encoding="utf-8"
-    )
+    synced.write_text("Cluster 1: absbook\nCluster 2: =cmd|'/c calc'!A1\n", encoding="utf-8")
     (data / preprocess.DEFAULT_OUTPUT).write_text(
         "name,domain,count\nabsbook,absbook.com,2\n", encoding="utf-8"
     )

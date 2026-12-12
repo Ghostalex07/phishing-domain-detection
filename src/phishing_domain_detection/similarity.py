@@ -19,6 +19,7 @@ from .cli import (
     resolve_path,
     resolve_threshold,
     run_step,
+    short_repr,
 )
 from .hostname import normalize_label, safe_cell
 from .preprocess import load_names
@@ -57,14 +58,17 @@ def find_similar_pairs(
     vectorised batches is roughly 28x faster than doing it one pair at a time.
 
     The full n x n score matrix is never materialised: rows are scored in bands
-    of :data:`BLOCK_SIZE`, which bounds that term at ``O(BLOCK_SIZE * n)``. The
-    returned list is a second, separate cost of ``O(pairs)`` and is the larger
-    of the two in the worst case, which is why :data:`MAX_PAIRS` exists.
+    of :data:`BLOCK_SIZE`, and each band is compared only with the names from
+    its first row onward. That keeps the matrix term at ``O(BLOCK_SIZE * n)``
+    and halves the scored cells by skipping the lower triangle. The returned
+    list is a second, separate cost of ``O(pairs)`` and is the larger of the two
+    in the worst case, which is why :data:`MAX_PAIRS` exists.
 
-    Note: ``process.cdist``'s ``score_cutoff`` is deliberately not used. It is a
-    pre-filter that drops pairs scoring exactly ``threshold``, which silently
-    loses a large share of the borderline matches; the ``>=`` comparison below
-    is exact and cheap.
+    Note: ``process.cdist``'s ``score_cutoff`` is deliberately not used. It
+    retains a score exactly equal to the cutoff in the measured RapidFuzz
+    versions, but making the exact-threshold contract depend on that library
+    boundary is fragile, and it showed no reliable speed-up here. The explicit
+    ``>=`` comparison below is exact and cheap.
 
     Args:
         names: Labels to compare, in the order they should appear in the output.
@@ -84,38 +88,37 @@ def find_similar_pairs(
         return pairs
 
     total = count * (count - 1) // 2
-    logger.info(
-        "Comparing %d pairs in bands of %d (threshold %.2f)", total, BLOCK_SIZE, threshold
-    )
-    columns = np.arange(count)
+    logger.info("Comparing %d pairs in bands of %d (threshold %.2f)", total, BLOCK_SIZE, threshold)
     for start in range(0, count, BLOCK_SIZE):
         stop = min(start + BLOCK_SIZE, count)
+        # Compare the band with itself and the columns after it only. The
+        # lower-left half would be a mirror image of pairs already produced by
+        # earlier bands, so scoring it was pure wasted work.
         scores = process.cdist(
             names[start:stop],
-            names,
+            names[start:],
             scorer=Indel.normalized_similarity,
             dtype=np.float64,
         )
-        # Global row indices, not band-local ones: `columns > rows` is what keeps
-        # each unordered pair to a single row, and using band-local indices would
-        # re-emit cross-band pairs.
-        rows = np.arange(start, stop)[:, None]
-        matches = (scores >= threshold) & (columns[np.newaxis, :] > rows)
+        # Band-local row and column indices. `columns > rows` keeps each
+        # unordered pair in one row, including pairs that cross bands.
+        rows = np.arange(stop - start)[:, None]
+        columns = np.arange(count - start)[None, :]
+        matches = (scores >= threshold) & (columns > rows)
+        # Checked before the tuples are materialised, so a pathological run
+        # fails without first allocating a list above the ceiling.
+        if len(pairs) + int(matches.sum()) > max_pairs:
+            raise PipelineError(
+                f"more than {max_pairs} similar pairs among {count} names; "
+                f"raise --max-pairs or narrow the input"
+            )
         for row, col in zip(*np.nonzero(matches), strict=True):
             pairs.append(
                 (
                     names[start + int(row)],
-                    names[int(col)],
+                    names[start + int(col)],
                     round(float(scores[row, col]), 2),
                 )
-            )
-        # Checked per band rather than at the end: by the time a full list of
-        # millions of tuples exists, the memory that caused the problem is already
-        # allocated.
-        if len(pairs) > max_pairs:
-            raise PipelineError(
-                f"more than {max_pairs} similar pairs among {count} names; "
-                f"raise --max-pairs or narrow the input"
             )
         logger.debug("band %d-%d/%d -> %d pair(s) so far", start, stop, count, len(pairs))
     return pairs
@@ -140,8 +143,8 @@ def load_pairs(path: Path) -> list[tuple[str, str, float]]:
                 score = float(row["similarity"])
             except (TypeError, ValueError) as exc:
                 raise PipelineError(
-                    f"{path}: bad similarity {row['similarity']!r} for pair "
-                    f"({row['name1']!r}, {row['name2']!r})"
+                    f"{path}: bad similarity {short_repr(row['similarity'])} for pair "
+                    f"({short_repr(row['name1'])}, {short_repr(row['name2'])})"
                 ) from exc
             name1 = _checked_label(row["name1"], path)
             name2 = _checked_label(row["name2"], path)
@@ -153,7 +156,7 @@ def _checked_label(value: str, path: Path) -> str:
     """Return ``value`` as a valid DNS label or raise :class:`PipelineError`."""
     label = normalize_label(value)
     if label is None:
-        raise PipelineError(f"{path}: bad name {value!r}")
+        raise PipelineError(f"{path}: bad name {short_repr(value)}")
     return label
 
 
@@ -169,15 +172,30 @@ def save_pairs(path: Path, pairs: list[tuple[str, str, float]]) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     add_common_args(parser)
-    parser.add_argument("--input", type=Path, default=None,
-                        help=f"Clean domains CSV (default: <data-dir>/{DEFAULT_INPUT})")
-    parser.add_argument("--output", type=Path, default=None,
-                        help=f"Output CSV (default: <data-dir>/{DEFAULT_OUTPUT})")
-    parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD,
-                        help=f"Minimum similarity score (default: {DEFAULT_THRESHOLD})")
-    parser.add_argument("--max-pairs", type=int, default=MAX_PAIRS,
-                        help=f"Refuse to hold more than this many pairs "
-                             f"(default: {MAX_PAIRS})")
+    parser.add_argument(
+        "--input",
+        type=Path,
+        default=None,
+        help=f"Clean domains CSV (default: <data-dir>/{DEFAULT_INPUT})",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help=f"Output CSV (default: <data-dir>/{DEFAULT_OUTPUT})",
+    )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=DEFAULT_THRESHOLD,
+        help=f"Minimum similarity score (default: {DEFAULT_THRESHOLD})",
+    )
+    parser.add_argument(
+        "--max-pairs",
+        type=int,
+        default=MAX_PAIRS,
+        help=f"Refuse to hold more than this many pairs (default: {MAX_PAIRS})",
+    )
     args = parser.parse_args(argv)
     config_logging(args.verbose)
     raise_csv_field_limit()

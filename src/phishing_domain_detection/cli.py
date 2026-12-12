@@ -59,9 +59,7 @@ def resolve_input(data_dir: Path, filename: str, override: Path | None) -> Path:
     return path
 
 
-def require_fields(
-    fieldnames: Sequence[str] | None, expected: Sequence[str], path: Path
-) -> None:
+def require_fields(fieldnames: Sequence[str] | None, expected: Sequence[str], path: Path) -> None:
     """Validate a CSV header before its rows are read.
 
     Raises:
@@ -72,6 +70,24 @@ def require_fields(
     missing = [name for name in expected if name not in (fieldnames or ())]
     if missing:
         raise PipelineError(f"{path}: missing CSV column(s): {', '.join(missing)}")
+
+
+def short_repr(value: object, width: int = 80) -> str:
+    """Return a quoted, length-capped rendering of untrusted input.
+
+    Reader error messages quote the offending cell so the analyst can find it,
+    but that cell came from a scraped file and may be megabytes long or full of
+    control characters. Bounding the rendering keeps one bad row from turning a
+    one-line :class:`PipelineError` into a wall of terminal output.
+
+    Args:
+        value: The untrusted value to render.
+        width: Maximum length of the rendered string, including the ellipsis.
+    """
+    text = repr(value)
+    if len(text) > width:
+        text = text[: width - 3] + "..."
+    return text
 
 
 def resolve_threshold(value: float, flag: str) -> float:
